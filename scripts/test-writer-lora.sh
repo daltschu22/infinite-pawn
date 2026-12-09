@@ -61,7 +61,7 @@ sys_msg = (
 prompts = [
     'Invent a brand-new, historically interesting or quirky item in the broad category "vintage engineering gadget, scientific instrument, or mechanical curiosity" and write a complete INFINITE PAWN episode using archetype "classic_expert" where the customer closes the deal. Keep every shot to 14-24 natural spoken words.',
     'Invent a brand-new, historically interesting or quirky item in the broad category "classic Hollywood prop, Las Vegas memorabilia, or retro pop-culture collectible" and write a complete INFINITE PAWN episode using archetype "instant_fake_pass" where the customer walks out with no deal. Keep every shot to 14-24 natural spoken words.',
-    'Write a complete INFINITE PAWN episode using archetype "chumbo_solo_chaos" for viewer walk-in item: "1977 Atari Arcade Cabinet Prototype With Hand-Drawn Circuit Notes" (exact asking price $18,000). Keep every shot to 14-24 natural spoken words.',
+    'Write a complete INFINITE PAWN episode using archetype "chumbo_solo_chaos" for viewer walk-in item: "1977 Atari Arcade Cabinet Prototype With Hand-Drawn Circuit Notes" (exact asking price \$18,000). Keep every shot to 14-24 natural spoken words.',
 ]
 
 for idx, up in enumerate(prompts, start=1):
