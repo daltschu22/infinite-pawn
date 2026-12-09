@@ -21,6 +21,20 @@ if [ ! -f "$SFT_FILE" ]; then
   exit 1
 fi
 
+# Free Spark unified GPU memory before loading a 14B bf16 model for LoRA training
+if [ -n "${PAWN_SPARK_MODE_URL:-}" ]; then
+  echo "==> Switching Spark GPU mode to idle via ${PAWN_SPARK_MODE_URL} so training has full 128 GB memory..."
+  curl -fsS -X POST "${PAWN_SPARK_MODE_URL%/}/switch" \
+    -H "Content-Type: application/json" \
+    -d '{"target":"idle"}' >/dev/null || true
+  for _ in $(seq 1 30); do
+    if curl -fsS "${PAWN_SPARK_MODE_URL%/}/status" | grep -q '"working":false'; then
+      break
+    fi
+    sleep 2
+  done
+fi
+
 REMOTE_WORK="\$HOME/infinite-pawn-writer"
 
 run_local_or_remote() {

@@ -442,6 +442,8 @@ def main(argv: list[str] | None = None) -> int:
         env = dict(_os.environ)
         if settings.spark_ssh:
             env["PAWN_SPARK_SSH"] = settings.spark_ssh
+        if settings.spark_mode_url:
+            env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url
         env["WRITER_BASE_MODEL"] = args.base_model
         env["WRITER_RUN_NAME"] = args.run_name
         env["WRITER_EPOCHS"] = str(args.epochs)

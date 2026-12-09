@@ -192,6 +192,7 @@ class EpisodeRenderer:
                         "text": shot.dialogue,
                         "output_path": wav_out,
                         "seed": _stable_seed(f"{script.episode_id}:voice:{shot.index}"),
+                        "speaker_key": shot.speaker,
                         "ref_audio": ref_wav if ref_wav.is_file() else None,
                         "ref_text": ref_text,
                     }

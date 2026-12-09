@@ -371,6 +371,8 @@ class SparkStudioBackend(MediaBackend):
                 max_frames = max(130, min(340, int(word_count * 15 + 65)))
                 req: dict[str, Any] = {
                     "text": f"<|speaker:0|>{clean_text}",
+                    "plain_text": clean_text,
+                    "speaker_key": str(take.get("speaker_key") or ""),
                     "wav": target_wav,
                     "seed": int(take.get("seed", 42 + idx)),
                     "temperature": float(take.get("temperature", 0.85)),
@@ -482,9 +484,17 @@ def ask(req):
                 pass
 
 results = []
+chained_voices = {}  # speaker_key -> (wav_path, plain_text) for consistent guest voices across shots
 try:
     for idx, req in enumerate(jobs):
         out_wav = req["wav"]
+        speaker_key = req.pop("speaker_key", "")
+        plain_text = req.pop("plain_text", "")
+        if not req.get("ref_audio") and speaker_key and speaker_key in chained_voices:
+            c_wav, c_txt = chained_voices[speaker_key]
+            req["ref_audio"] = c_wav
+            if c_txt:
+                req["ref_text"] = c_txt
         ans = ask(req)
         dur, stall_at, voiced_end = wav_stats(out_wav)
         retries = 0
@@ -526,6 +536,8 @@ try:
             shutil.move(padded, trimmed)
             t_dur, _, _ = wav_stats(trimmed)
         shutil.move(trimmed, out_wav)
+        if speaker_key and not req.get("ref_audio") and speaker_key not in chained_voices:
+            chained_voices[speaker_key] = (out_wav, plain_text)
         results.append({
             "audio_s": round(t_dur, 3),
             "raw_s": round(dur, 3),

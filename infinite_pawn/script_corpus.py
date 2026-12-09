@@ -390,26 +390,102 @@ def build_structured_writer_sft(
                     if created % 10 == 0:
                         log.info("Distilled %d/%d structured SFT deals (latest: %s)", len(done_ids), len(selected), label)
 
-    # Merge structured JSON SFT + raw dialogue SFT into unified `writer_sft.jsonl`
+    # Merge structured JSON SFT + raw dialogue SFT into unified `writer_sft.jsonl`.
+    # Critically: ~65% of structured examples use OPEN-ENDED category-invention prompts (matching
+    # production endless generation) and ~35% use specific viewer walk-in prompts so the LoRA learns
+    # infinite original episode creation + Pawn Stars voice/pacing rather than memorizing a fixed item list!
+    def _infer_open_category(parsed_ep: dict[str, Any]) -> str:
+        blob = f"{parsed_ep.get('item_name', '')} {' '.join(parsed_ep.get('history_facts') or [])}".lower()
+        rules = [
+            (("guitar", "piano", "horn", "violin", "amp", "record", "vinyl", "band", "jukebox", "elvis"), "vintage musical instrument, studio gear, or music memorabilia"),
+            (("gun", "rifle", "pistol", "sword", "dagger", "helmet", "military", "war", "cannon", "navy", "army", "medal"), "historic military, wartime, or antique arms memorabilia"),
+            (("car", "truck", "motorcycle", "harley", "drag", "racing", "bike", "engine", "hot rod", "nascar"), "classic motorsport, vintage vehicle, or mechanical garage artifact"),
+            (("coin", "gold", "silver", "watch", "rolex", "ring", "jewelry", "diamond", "bullion", "dollar"), "rare coin, antique timepiece, jewelry, or precious-metal collectible"),
+            (("book", "letter", "signed", "autograph", "map", "document", "bible", "newspaper", "comic", "poster"), "rare historic document, signed first edition, comic, or print artifact"),
+            (("movie", "film", "prop", "hollywood", "tv", "star", "casino", "vegas", "neon", "arcade", "pinball", "toy"), "classic Hollywood prop, Las Vegas memorabilia, or retro pop-culture collectible"),
+            (("baseball", "football", "boxing", "jersey", "trophy", "olympic", "championship", "ball", "ring"), "rare sports memorabilia with colorful provenance"),
+            (("space", "nasa", "apollo", "flight", "radio", "computer", "camera", "clock", "brass", "compass", "telegraph"), "vintage engineering gadget, scientific instrument, or mechanical curiosity"),
+        ]
+        for kws, label in rules:
+            if any(k in blob for k in kws):
+                return label
+        return "rare historical artifact, vintage Americana, or quirky collectible"
+
     combined_path = corpus_dir / "writer_sft.jsonl"
     combined_lines: list[str] = []
+    open_ended_count = 0
+    walkin_count = 0
     if out_path.is_file():
-        for ln in out_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                obj = json.loads(ln)
-                combined_lines.append(json.dumps({"messages": obj["messages"]}, ensure_ascii=False))
+        struct_rows = [json.loads(ln) for ln in out_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        rng_prompt = random.Random(1337)
+        for idx, obj in enumerate(struct_rows):
+            msgs = obj.get("messages") or []
+            if len(msgs) < 3:
+                continue
+            try:
+                parsed_ep = json.loads(msgs[2]["content"])
+            except Exception:
+                parsed_ep = {}
+            arch = str(parsed_ep.get("archetype") or "quick_counter_haggle")
+            item_name = str(parsed_ep.get("item_name") or "").strip()
+            asking = int(parsed_ep.get("asking_price") or 1000)
+            deal_closed = bool(parsed_ep.get("deal_closed", True))
+            outcome_str = "closes the deal" if deal_closed else "walks out with no deal"
+
+            # 2 out of every 3 structured examples train open-ended infinite invention from broad category;
+            # 1 out of every 3 trains viewer "Bring Your Own Item" exact-premise adaptation.
+            if idx % 3 != 0 and parsed_ep:
+                cat = _infer_open_category(parsed_ep)
+                user_prompt = (
+                    f'Invent a brand-new, historically interesting or quirky item in the broad category "{cat}" '
+                    f'and write a complete INFINITE PAWN episode using archetype "{arch}" where the customer '
+                    f'{outcome_str}. Keep every shot to 10-20 crisp spoken words.'
+                )
+                open_ended_count += 1
+            else:
+                user_prompt = (
+                    f'Write a complete INFINITE PAWN episode using archetype "{arch}" for viewer walk-in item: '
+                    f'"{item_name}" (exact asking price ${asking:,}). Keep every shot to 10-20 crisp spoken words.'
+                )
+                walkin_count += 1
+            sys_msg = (
+                "You are the head writer for INFINITE PAWN (besticandois.com), an endless Las Vegas "
+                "pawn-shop reality TV show. Invent endlessly fresh, authentic deals grounded in real "
+                "Pawn Stars pacing, historical trivia, dry Vegas wit, and realistic haggling. "
+                "Return ONLY valid episode JSON."
+            )
+            combined_lines.append(
+                json.dumps(
+                    {
+                        "messages": [
+                            {"role": "system", "content": sys_msg},
+                            {"role": "user", "content": user_prompt},
+                            {"role": "assistant", "content": msgs[2]["content"]},
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            _ = rng_prompt  # deterministic split
     raw_sft_path = corpus_dir / "dialogue_sft.jsonl"
+    raw_added = 0
     if raw_sft_path.is_file():
         raw_lines = [ln for ln in raw_sft_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        # Mix ~40% raw show dialogue cadence + ~60% structured JSON scripts
-        cap = max(120, len(combined_lines))
-        combined_lines.extend(raw_lines[:cap])
+        random.Random(42).shuffle(raw_lines)
+        # Mix ~35% raw real-show dialogue continuations for authentic cadence alongside structured JSON
+        cap = max(100, int(len(combined_lines) * 0.55))
+        selected_raw = raw_lines[:cap]
+        raw_added = len(selected_raw)
+        combined_lines.extend(selected_raw)
 
     random.Random(42).shuffle(combined_lines)
     combined_path.write_text("\n".join(combined_lines) + ("\n" if combined_lines else ""), encoding="utf-8")
     return {
         "structured_deals_total": len(done_ids),
         "structured_newly_created": created,
+        "open_ended_examples": open_ended_count,
+        "viewer_walkin_examples": walkin_count,
+        "raw_dialogue_examples": raw_added,
         "combined_sft_examples": len(combined_lines),
         "writer_sft_path": str(combined_path),
     }
