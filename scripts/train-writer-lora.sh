@@ -79,8 +79,11 @@ if [ -d "\$STUDIO_SP" ]; then
   echo "\$STUDIO_SP" > "\$VENV_SP/studio_inherit.pth"
 fi
 
-echo "==> Ensuring peft, trl, datasets, accelerate are installed in \$VENV..."
-"\$VENV/bin/pip" install -q --upgrade peft trl datasets accelerate
+echo "==> Ensuring peft, trl, datasets, accelerate are installed in \$VENV (keeping Spark CUDA PyTorch untouched)..."
+if ! "\$VENV/bin/python" -c "import peft, trl, datasets, accelerate" >/dev/null 2>&1; then
+  "\$VENV/bin/pip" install -q peft trl datasets accelerate
+fi
+"\$VENV/bin/python" -c "import torch; assert torch.cuda.is_available(), 'CUDA unavailable in training venv!'; print('CUDA device:', torch.cuda.get_device_name(0))"
 
 cat <<'__TRAIN_PY__' > "\$WORK/train_writer.py"
 import json, os, sys
