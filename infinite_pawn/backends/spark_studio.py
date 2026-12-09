@@ -375,7 +375,7 @@ class SparkStudioBackend(MediaBackend):
                     "speaker_key": str(take.get("speaker_key") or ""),
                     "wav": target_wav,
                     "seed": int(take.get("seed", 42 + idx)),
-                    "temperature": float(take.get("temperature", 0.85)),
+                    "temperature": float(take.get("temperature", 1.0)),
                     "top_k": int(take.get("top_k", 30)),
                     "top_p": float(take.get("top_p", 0.9)),
                     "max_frames": max_frames,
@@ -421,7 +421,7 @@ def wav_stats(path):
     else:
         mono = samples
     win = max(1, rate // 20)  # 50 ms
-    thresh = 32768.0 * (10.0 ** (-30.0 / 20.0))
+    thresh = 32768.0 * (10.0 ** (-38.0 / 20.0))
     voiced = quiet = 0
     last_voiced_idx = 0
     total_wins = len(mono) // win
@@ -439,14 +439,18 @@ def wav_stats(path):
     stall_at = round((total_wins - quiet) * 0.05, 2) if (voiced >= 12 and quiet * 0.05 >= 2.6) else None
     return dur, stall_at, round(last_voiced_idx * 0.05, 2)
 
-# Convert all reference clips to 44.1 kHz mono 16-bit WAV (required by drama3-generate)
+# Convert all reference clips to 44.1 kHz mono 16-bit WAV and level to -18 LUFS (required by drama3-generate)
 clean_refs = {}
 for idx, req in enumerate(jobs):
     src = req.get("ref_audio")
     if src and src not in clean_refs:
         dst = os.path.join(work_dir, f"ref_{len(clean_refs):02d}.wav")
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", dst],
+            [
+                "ffmpeg", "-v", "error", "-y", "-i", src, "-vn",
+                "-af", "loudnorm=I=-18:TP=-2:LRA=7",
+                "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", dst,
+            ],
             check=True,
         )
         clean_refs[src] = dst
@@ -499,10 +503,15 @@ try:
         dur, stall_at, voiced_end = wav_stats(out_wav)
         retries = 0
         best_score = (0 if stall_at is not None else 1, voiced_end)
-        while (stall_at is not None or voiced_end < 1.2) and retries < 2:
+        while (stall_at is not None or voiced_end < 1.2) and retries < 4:
             retries += 1
             alt_wav = out_wav + f".try{retries}.wav"
-            alt_req = dict(req, wav=alt_wav, seed=int(req["seed"]) + retries * 17)
+            alt_temp = min(1.15, float(req.get("temperature", 1.0)) + (0.05 if retries >= 3 else 0.0))
+            alt_text = req["text"]
+            if retries >= 3 and ". " in alt_text:
+                # Smooth choppy 2-word lead-in periods ("It ran. Original...") that can trigger early Drama 3 EOS
+                alt_text = alt_text.replace(". ", ", ", 1)
+            alt_req = dict(req, text=alt_text, wav=alt_wav, seed=int(req["seed"]) + retries * 17, temperature=alt_temp)
             alt_ans = ask(alt_req)
             alt_dur, alt_stall, alt_voiced = wav_stats(alt_wav)
             alt_score = (0 if alt_stall is not None else 1, alt_voiced)
@@ -521,7 +530,7 @@ try:
 
         # Trim trailing silence/stall cleanly and clamp to Ref2VA's safe [2.15, 14.5]s window
         trimmed = out_wav + ".trim.wav"
-        af = "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-34dB,areverse,apad=pad_dur=0.22"
+        af = "areverse,silenceremove=start_periods=1:start_duration=0.05:start_threshold=-38dB,areverse,apad=pad_dur=0.22"
         subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-i", out_wav, "-af", af, "-t", "14.5", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", trimmed],
             check=True,
