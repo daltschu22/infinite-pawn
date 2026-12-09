@@ -174,51 +174,48 @@ async function refreshChannel(forceSync = false) {
     }
   }
 
-  // Production queue sidebar (built with safe DOM textContent — zero innerHTML XSS)
-  queueList.replaceChildren();
-  for (const r of data.now_rendering || []) {
-    const li = document.createElement("li");
-    const strong = document.createElement("strong");
-    strong.textContent = "🎬 RENDERING: ";
-    li.append(strong, document.createTextNode(r.item_name || ""));
-    queueList.appendChild(li);
-  }
-  for (const q of data.queued_scripts || []) {
-    const li = document.createElement("li");
-    const strong = document.createElement("strong");
-    strong.textContent = "📝 QUEUED: ";
-    li.append(strong, document.createTextNode(`${q.item_name || ""} — ${fmtMoney(q.asking_price)}`));
-    if (q.submitted_by) {
-      const span = document.createElement("span");
-      span.className = "muted";
-      span.textContent = ` (by ${q.submitted_by})`;
-      li.appendChild(span);
+  // Optional production queue sidebar (hidden in clean viewer-only TV layout)
+  if (queueList) {
+    queueList.replaceChildren();
+    for (const r of data.now_rendering || []) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = "🎬 RENDERING: ";
+      li.append(strong, document.createTextNode(r.item_name || ""));
+      queueList.appendChild(li);
     }
-    queueList.appendChild(li);
-  }
-  if (!queueList.childElementCount) {
-    const li = document.createElement("li");
-    li.className = "muted";
-    li.textContent = "Queue idle — endless loop running.";
-    queueList.appendChild(li);
+    for (const q of data.queued_scripts || []) {
+      const li = document.createElement("li");
+      const strong = document.createElement("strong");
+      strong.textContent = "📝 QUEUED: ";
+      li.append(strong, document.createTextNode(`${q.item_name || ""} — ${fmtMoney(q.asking_price)}`));
+      if (q.submitted_by) {
+        const span = document.createElement("span");
+        span.className = "muted";
+        span.textContent = ` (by ${q.submitted_by})`;
+        li.appendChild(span);
+      }
+      queueList.appendChild(li);
+    }
+    if (!queueList.childElementCount) {
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = "Queue idle — endless loop running.";
+      queueList.appendChild(li);
+    }
   }
 }
 
 async function refreshMeta() {
-  const [statusRes, ledgerRes, epsRes] = await Promise.all([
-    fetch("/api/status"),
+  const [ledgerRes, epsRes] = await Promise.all([
     fetch("/api/ledger"),
     fetch("/api/episodes?status=ready&limit=40"),
   ]);
-  const status = await statusRes.json();
   const ledger = await ledgerRes.json();
   const epsData = await epsRes.json();
 
-  const sm = status.spark_mode || {};
-  pillSpark.textContent = `SPARK: ${(sm.mode || "local").toUpperCase()}`;
-
-  const c = status.counts || {};
-  queueCounts.textContent = `${c.ready || 0} ready • ${c.scripted || 0} scripted`;
+  if (pillSpark) pillSpark.textContent = "";
+  if (queueCounts) queueCounts.textContent = "";
 
   statSpent.textContent = fmtMoney(ledger.total_cash_spent);
   statDiscount.textContent = `${ledger.average_discount_pct || 0}%`;

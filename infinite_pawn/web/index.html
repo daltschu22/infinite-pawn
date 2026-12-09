@@ -21,9 +21,6 @@
     </div>
     <div class="status-pills">
       <span id="pill-live" class="pill pill-live"><span class="live-dot"></span>STANDING BY</span>
-      <span id="pill-spark" class="pill">SPARK: —</span>
-      <a class="pill pill-link" href="/playlist.m3u" target="_blank" rel="noopener">M3U</a>
-      <a class="pill pill-link" href="/stream.ts" target="_blank" rel="noopener">PLEX TS</a>
     </div>
   </header>
 
@@ -31,7 +28,7 @@
     <section class="tv-stage">
       <div class="tv-bezel">
         <div class="tv-frame">
-          <video id="tv-player" playsinline autoplay muted controls></video>
+          <video id="tv-player" playsinline autoplay muted controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;"></video>
           <div id="tv-empty" class="tv-empty hidden">
             <div class="empty-inner">
               <div class="empty-kicker">GOLD &amp; ALUMINUM PAWN • STANDBY</div>
@@ -172,20 +169,12 @@
         <h4 class="subhead">RECENT VAULT ACQUISITIONS</h4>
         <ul id="inventory-list" class="inventory-list"></ul>
       </section>
-
-      <section class="panel queue-panel">
-        <div class="panel-head">
-          <h3>PRODUCTION QUEUE</h3>
-          <span id="queue-counts" class="muted small">—</span>
-        </div>
-        <ul id="queue-list" class="queue-list"></ul>
-      </section>
     </aside>
   </main>
 
   <footer class="footer">
-    <span>BESTICANDOIS.COM • Non-commercial AI parody broadcast generated locally on DGX Spark</span>
-    <span><a href="/playlist.m3u">M3U Playlist</a> • <a href="/stream.ts">MPEG-TS Live Feed</a> • <a href="/api/health">Health</a></span>
+    <span>BESTICANDOIS.COM • Non-commercial 24/7 AI parody broadcast</span>
+    <span>GOLD &amp; ALUMINUM PAWN • LAS VEGAS, NV</span>
   </footer>
 
   <script src="/static/app.js"></script>

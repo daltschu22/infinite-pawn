@@ -121,6 +121,8 @@ class Settings:
     # Server
     host: str = "0.0.0.0"
     port: int = 8095
+    enable_iptv: bool = False
+    enable_submissions: bool = True
 
     @property
     def db_path(self) -> Path:
@@ -192,6 +194,8 @@ class Settings:
             video_steps=max(1, _env_int("PAWN_VIDEO_STEPS", 8)),
             host=os.environ.get("PAWN_HOST", "0.0.0.0"),
             port=_env_int("PAWN_PORT", 8095),
+            enable_iptv=_env_bool("PAWN_ENABLE_IPTV", False),
+            enable_submissions=_env_bool("PAWN_ENABLE_SUBMISSIONS", True),
         )
 
 

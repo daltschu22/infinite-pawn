@@ -217,7 +217,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         vpath = _resolve_video(ep) if ep else None
         if not vpath:
             raise HTTPException(status_code=404, detail="Episode video not available")
-        return FileResponse(str(vpath), media_type="video/mp4", filename=f"{episode_id}.mp4")
+        return FileResponse(str(vpath), media_type="video/mp4")
 
     @app.get("/api/episodes/{episode_id}/thumb")
     def api_episode_thumb(episode_id: str) -> FileResponse:
@@ -238,6 +238,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/submit")
     def api_submit(req: SubmissionRequest) -> dict[str, Any]:
+        if not cfg.enable_submissions:
+            raise HTTPException(status_code=403, detail="Viewer submissions are currently closed")
         sub = store.add_submission(
             item_name=req.item_name,
             asking_price=req.asking_price,
@@ -248,7 +250,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/playlist.m3u", response_class=PlainTextResponse)
     def playlist_m3u(request: Request) -> PlainTextResponse:
-        """M3U playlist of all rendered episodes (compatible with VLC / Tunarr / IPTV clients)."""
+        """M3U playlist of all rendered episodes (opt-in via PAWN_ENABLE_IPTV=true)."""
+        if not cfg.enable_iptv:
+            raise HTTPException(status_code=404, detail="Not found")
         base = str(request.base_url).rstrip("/")
         ready = store.list_ready_episodes_chronological()
         lines = ["#EXTM3U"]
@@ -259,7 +263,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/stream.ts")
     def stream_mpegts() -> StreamingResponse:
-        """Continuous live MPEG-TS loop that dynamically picks up newly rendered deals per episode boundary."""
+        """Continuous live MPEG-TS loop (opt-in via PAWN_ENABLE_IPTV=true)."""
+        if not cfg.enable_iptv:
+            raise HTTPException(status_code=404, detail="Not found")
         initial = [(e, p) for e in store.list_ready_episodes_chronological() if (p := _resolve_video(e)) is not None]
         if not initial:
             raise HTTPException(status_code=503, detail="No rendered episodes available yet")
