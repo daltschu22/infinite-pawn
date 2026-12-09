@@ -199,19 +199,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Episode not found")
         return {"ok": True, "episode_id": episode_id, "votes": store.add_vote(episode_id, req.kind)}
 
+    def _resolve_video(ep) -> Path | None:
+        if ep.video_path and Path(ep.video_path).is_file():
+            return Path(ep.video_path)
+        fallback = cfg.episodes_dir / ep.episode_id / "episode.mp4"
+        return fallback if fallback.is_file() else None
+
+    def _resolve_thumb(ep) -> Path | None:
+        if ep.thumbnail_path and Path(ep.thumbnail_path).is_file():
+            return Path(ep.thumbnail_path)
+        fallback = cfg.episodes_dir / ep.episode_id / "thumbnail.jpg"
+        return fallback if fallback.is_file() else None
+
     @app.get("/api/episodes/{episode_id}/video")
     def api_episode_video(episode_id: str) -> FileResponse:
         ep = store.get_episode(episode_id)
-        if not ep or not ep.video_path or not Path(ep.video_path).is_file():
+        vpath = _resolve_video(ep) if ep else None
+        if not vpath:
             raise HTTPException(status_code=404, detail="Episode video not available")
-        return FileResponse(ep.video_path, media_type="video/mp4", filename=f"{episode_id}.mp4")
+        return FileResponse(str(vpath), media_type="video/mp4", filename=f"{episode_id}.mp4")
 
     @app.get("/api/episodes/{episode_id}/thumb")
     def api_episode_thumb(episode_id: str) -> FileResponse:
         ep = store.get_episode(episode_id)
-        if not ep or not ep.thumbnail_path or not Path(ep.thumbnail_path).is_file():
+        tpath = _resolve_thumb(ep) if ep else None
+        if not tpath:
             raise HTTPException(status_code=404, detail="Episode thumbnail not available")
-        return FileResponse(ep.thumbnail_path, media_type="image/jpeg")
+        return FileResponse(str(tpath), media_type="image/jpeg")
 
     @app.get("/api/ledger")
     def api_ledger() -> dict[str, Any]:
@@ -246,7 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/stream.ts")
     def stream_mpegts() -> StreamingResponse:
         """Continuous live MPEG-TS loop that dynamically picks up newly rendered deals per episode boundary."""
-        initial = [e for e in store.list_ready_episodes_chronological() if Path(e.video_path).is_file()]
+        initial = [(e, p) for e in store.list_ready_episodes_chronological() if (p := _resolve_video(e)) is not None]
         if not initial:
             raise HTTPException(status_code=503, detail="No rendered episodes available yet")
 
@@ -256,17 +270,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             proc: subprocess.Popen | None = None
             try:
                 while True:
-                    catalog = [e for e in store.list_ready_episodes_chronological() if Path(e.video_path).is_file()]
+                    catalog = [(e, p) for e in store.list_ready_episodes_chronological() if (p := _resolve_video(e)) is not None]
                     if not catalog:
                         break
                     if last_id is None:
-                        next_ep = catalog[0]
+                        next_ep, next_path = catalog[0]
                     else:
-                        ids = [e.episode_id for e in catalog]
+                        ids = [e.episode_id for e, _ in catalog]
                         if last_id in ids:
-                            next_ep = catalog[(ids.index(last_id) + 1) % len(catalog)]
+                            next_ep, next_path = catalog[(ids.index(last_id) + 1) % len(catalog)]
                         else:
-                            next_ep = catalog[0]
+                            next_ep, next_path = catalog[0]
                     last_id = next_ep.episode_id
 
                     proc = subprocess.Popen(
@@ -276,7 +290,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "error",
                             "-re",
                             "-i",
-                            str(Path(next_ep.video_path).resolve()),
+                            str(next_path.resolve()),
                             "-c:v",
                             "libx264",
                             "-preset",
