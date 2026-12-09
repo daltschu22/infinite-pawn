@@ -75,6 +75,7 @@ class EpisodeScript:
     expert_visual_prompt: str
     expert_voice: str
     bumper_tagline: str
+    history_facts: list[str] = field(default_factory=list)  # 2 short Pawn-Stars-style gold trivia box bullets
     submitted_by: str = ""
     shots: list[ShotSpec] = field(default_factory=list)
 
@@ -103,6 +104,7 @@ class EpisodeScript:
             expert_visual_prompt=str(raw["expert_visual_prompt"]),
             expert_voice=str(raw["expert_voice"]),
             bumper_tagline=str(raw.get("bumper_tagline", "")),
+            history_facts=[str(x).strip() for x in (raw.get("history_facts") or []) if str(x).strip()][:3],
             submitted_by=str(raw.get("submitted_by", "")),
             shots=[ShotSpec.from_dict(s) for s in raw.get("shots", [])],
         )

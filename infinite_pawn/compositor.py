@@ -274,8 +274,88 @@ def render_bumper_card(
     return output_path
 
 
+def render_history_fact_card(
+    script: EpisodeScript,
+    *,
+    item_image: Path | None,
+    width: int,
+    height: int,
+    output_path: Path,
+) -> Path:
+    """Render an iconic Pawn-Stars-style black-and-gold beveled historical trivia popup card over the item closeup."""
+    scale = width / 864.0
+    if item_image and item_image.is_file():
+        bg = Image.open(item_image).convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+        veil = Image.new("RGBA", (width, height), (8, 6, 4, 82))
+        canvas = Image.alpha_composite(bg, veil)
+    else:
+        canvas = Image.new("RGBA", (width, height), (20, 16, 12, 255))
+
+    draw = ImageDraw.Draw(canvas)
+
+    # Centered beveled dark-charcoal card with double metallic gold trim (modeled on classic cable trivia cards)
+    box_w = int(width * 0.62)
+    box_h = int(height * 0.56)
+    bx0 = (width - box_w) // 2
+    by0 = (height - box_h) // 2
+    bx1 = bx0 + box_w
+    by1 = by0 + box_h
+
+    # Soft drop shadow
+    draw.rounded_rectangle(
+        [bx0 + int(6 * scale), by0 + int(6 * scale), bx1 + int(6 * scale), by1 + int(6 * scale)],
+        radius=int(10 * scale),
+        fill=(0, 0, 0, 145),
+    )
+    draw.rounded_rectangle(
+        [bx0, by0, bx1, by1],
+        radius=int(10 * scale),
+        fill=(22, 18, 12, 232),
+        outline=(222, 178, 72, 250),
+        width=max(2, int(3 * scale)),
+    )
+    draw.rounded_rectangle(
+        [bx0 + int(6 * scale), by0 + int(6 * scale), bx1 - int(6 * scale), by1 - int(6 * scale)],
+        radius=int(7 * scale),
+        outline=(152, 118, 42, 190),
+        width=max(1, int(1.5 * scale)),
+    )
+
+    pad = int(26 * scale)
+    title_font = _load_font(max(16, int(21 * scale)), bold=True)
+    body_font = _load_font(max(12, int(14 * scale)), bold=False)
+
+    # Title in warm gold
+    title_lines = textwrap.wrap(script.item_name, width=34)[:2]
+    y = by0 + int(22 * scale)
+    for ln in title_lines:
+        draw.text((bx0 + pad, y), ln, font=title_font, fill=(248, 212, 114, 255))
+        y += int(26 * scale)
+
+    # Subtle gold rule under title
+    y += int(6 * scale)
+    draw.line([(bx0 + pad, y), (bx1 - pad, y)], fill=(214, 168, 62, 160), width=1)
+    y += int(14 * scale)
+
+    facts = script.history_facts or [
+        f"Asking price at Gold & Aluminum Pawn: ${script.asking_price:,}.",
+        "Authenticity, provenance, and condition make or break every deal.",
+    ]
+    for fact in facts[:2]:
+        wrapped = textwrap.wrap(fact, width=44)[:3]
+        for i, line in enumerate(wrapped):
+            prefix = "▸ " if i == 0 else "   "
+            draw.text((bx0 + pad, y), prefix + line, font=body_font, fill=(242, 236, 224, 245))
+            y += int(20 * scale)
+        y += int(10 * scale)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(output_path, quality=95)
+    return output_path
+
+
 class EpisodeCompositor:
-    """Stitches rendered talking clips with chyrons, Vegas bumpers, and acoustic-blues stings."""
+    """Stitches rendered talking clips with chyrons, Pawn-Stars fact cards, Vegas bumpers, and blues stings."""
 
     def __init__(self, settings: Settings, bible: dict[str, Any]):
         self.settings = settings
@@ -290,13 +370,15 @@ class EpisodeCompositor:
         """Compose final broadcast MP4 + thumbnail JPG and return (video_path, thumb_path, duration_sec)."""
         w, h = self.settings.video_width, self.settings.video_height
         fx = ensure_audio_fx(self.settings.audio_fx_dir)
+        music3_bumper = self.settings.audio_fx_dir / "blues_bumper_music3.wav"
+        bumper_audio = music3_bumper if music3_bumper.is_file() else fx["blues_bumper"]
 
         comp_dir = ep_dir / "composed"
         comp_dir.mkdir(parents=True, exist_ok=True)
 
         segments: list[Path] = []
 
-        # 1. Opening Vegas bumper card (2.4s with acoustic blues riff)
+        # 1. Opening Vegas bumper card (2.4s with blues rock riff)
         item_ref = ep_dir / "refs" / "item.png"
         bumper_png = comp_dir / "bumper.png"
         render_bumper_card(script, self.bible, item_image=item_ref, width=w, height=h, output_path=bumper_png)
@@ -314,11 +396,11 @@ class EpisodeCompositor:
                 "-i",
                 str(bumper_png),
                 "-i",
-                str(fx["blues_bumper"]),
+                str(bumper_audio),
                 "-vf",
                 f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.25,fade=t=out:st=2.15:d=0.25,format=yuv420p",
                 "-af",
-                "aresample=44100,aformat=channel_layouts=stereo",
+                "atrim=0:2.4,afade=t=out:st=2.05:d=0.35,aresample=44100,aformat=channel_layouts=stereo",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -336,6 +418,48 @@ class EpisodeCompositor:
         )
         segments.append(bumper_mp4)
 
+        # Optional mid-deal Pawn Stars black-and-gold History Trivia Card (inserted after beat 2 or 3!)
+        fact_inserted = False
+        fact_card_mp4: Path | None = None
+        if script.history_facts:
+            fact_png = comp_dir / "history_fact_card.png"
+            render_history_fact_card(script, item_image=item_ref, width=w, height=h, output_path=fact_png)
+            fact_card_mp4 = comp_dir / "03b_fact_card.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-loop",
+                    "1",
+                    "-t",
+                    "3.0",
+                    "-i",
+                    str(fact_png),
+                    "-i",
+                    str(fx["blues_short"]),
+                    "-vf",
+                    f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st=2.75:d=0.25,format=yuv420p",
+                    "-af",
+                    "apad=whole_dur=3.0,aresample=44100,aformat=channel_layouts=stereo,volume=0.55",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "medium",
+                    "-crf",
+                    "20",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-t",
+                    "3.0",
+                    str(fact_card_mp4),
+                ],
+                check=True,
+            )
+
         # 2. Compose each shot with its custom lower-third chyron + optional transition sting
         for shot, raw_clip in zip(script.shots, shot_clips):
             overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
@@ -346,7 +470,6 @@ class EpisodeCompositor:
             has_audio = probe_has_audio(raw_clip)
             sting_path = fx.get(shot.sting_before) if shot.sting_before else None
 
-            # Smooth chyron overlay + normalized broadcast video/audio
             vfilter = (
                 f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1[base];"
@@ -403,6 +526,9 @@ class EpisodeCompositor:
             ]
             subprocess.run(cmd, check=True)
             segments.append(out_seg)
+            if fact_card_mp4 and not fact_inserted and shot.index == min(3, max(2, len(script.shots) // 2)):
+                segments.append(fact_card_mp4)
+                fact_inserted = True
 
         # 3. Concatenate bumper + all shots into final broadcast MP4
         concat_list = comp_dir / "concat.txt"

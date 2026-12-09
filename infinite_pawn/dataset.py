@@ -192,7 +192,9 @@ def _scan_one_episode(ep: Path, clip_seconds: float, scene_threshold: float) -> 
     for a, b in zip(cuts, cuts[1:]):
         seg_start = max(a + 0.25, safe_start)
         seg_end = min(b - 0.25, safe_end)
-        if seg_end - seg_start < clip_seconds:
+        seg_len = seg_end - seg_start
+        # Live-action talking shots in Pawn Stars are typically 5.4s-9.5s; longer static segments are usually trivia popup cards
+        if seg_len < clip_seconds or seg_len > 11.0:
             continue
         mid = (seg_start + seg_end) / 2.0
         win_start = max(seg_start, mid - clip_seconds / 2.0)
@@ -206,7 +208,7 @@ def _scan_one_episode(ep: Path, clip_seconds: float, scene_threshold: float) -> 
                 "episode": ep,
                 "start": round(win_start, 3),
                 "duration": clip_seconds,
-                "shot_length": round(seg_end - seg_start, 2),
+                "shot_length": round(seg_len, 2),
                 "speaker": speaker,
                 "dialogue": dialogue,
             }
@@ -265,7 +267,8 @@ def extract_training_dataset(
     for cand in candidates:
         buckets.setdefault(cand["speaker"], []).append(cand)
     for items in buckets.values():
-        items.sort(key=lambda c: (-c["shot_length"], c["episode"].name, c["start"]))
+        # Prefer natural 6-8s live-action talking shots (avoid static 10s+ trivia cards)
+        items.sort(key=lambda c: (abs(c["shot_length"] - 6.8), c["episode"].name, c["start"]))
 
     selected: list[dict[str, Any]] = []
     order = ["rick", "chumlee", "guest", "corey", "old_man"]

@@ -291,6 +291,10 @@ Return ONE JSON object with this EXACT structure ({len(shots_schema)} shots matc
   "final_offer": {sample_offer},
   "deal_closed": {str(deal_closes).lower()},
   "bumper_tagline": "Short dramatic cable-TV teaser under 70 chars",
+  "history_facts": [
+    "Short punchy Pawn-Stars-style historical trivia bullet #1 about this item (12-20 words)",
+    "Short punchy historical trivia bullet #2 about its rarity, maker, or era (12-20 words)"
+  ],
   "customer_name": "Distinct first name (vary gender, age, background)",
   "customer_occupation": "Realistic or quirky 2-4 word occupation",
   "customer_visual_prompt": "Photorealistic candid reality-TV portrait description of the customer (age, clothing, hair, expression, Las Vegas casual vibe)",
@@ -640,6 +644,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 raw.get("bumper_tagline")
                 or f"WILL BRICK MAKE A DEAL AT {_format_money(asking)}?"
             ).strip().upper(),
+            history_facts=[str(x).strip() for x in (raw.get("history_facts") or []) if str(x).strip()][:2],
             submitted_by=submitted_by,
             shots=hydrated_shots,
         )
