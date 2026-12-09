@@ -497,8 +497,8 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
                 }
             ],
             "temperature": 0.2,
-            "max_tokens": 300,
-            "reasoning_effort": "low",
+            "max_tokens": 600,
+            "reasoning_effort": "none",
         }
         try:
             resp = requests.post(
@@ -673,8 +673,8 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
                     }
                 ],
                 "temperature": 0.1,
-                "max_tokens": 80,
-                "reasoning_effort": "low",
+                "max_tokens": 400,
+                "reasoning_effort": "none",
             }
             try:
                 resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=60)
