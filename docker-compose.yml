@@ -1,0 +1,35 @@
+# Coolify-ready Docker Compose stack for besticandois.com (Infinite Pawn 24/7 AI TV)
+# Deploy directly from GitHub in Coolify using "Docker Compose" build pack.
+# Set your domain (e.g. https://besticandois.com or a local Coolify preview URL) on service `web` port 8095.
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${PAWN_PORT:-8095}:8095"
+    environment:
+      PAWN_DATA_DIR: /data
+      PAWN_HOST: 0.0.0.0
+      PAWN_PORT: 8095
+      PAWN_SPARK_MODE_URL: ${PAWN_SPARK_MODE_URL:-}
+      PAWN_VIDEO_BACKEND: ${PAWN_VIDEO_BACKEND:-spark_studio}
+    volumes:
+      - infinite_pawn_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  infinite_pawn_data:

@@ -67,6 +67,13 @@ class Store:
                     current_episode_id TEXT NOT NULL DEFAULT '',
                     started_at REAL NOT NULL DEFAULT 0.0
                 );
+
+                CREATE TABLE IF NOT EXISTS episode_votes (
+                    episode_id TEXT PRIMARY KEY,
+                    robbery INTEGER NOT NULL DEFAULT 0,
+                    fair_deal INTEGER NOT NULL DEFAULT 0,
+                    call_buddy INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
 
@@ -415,3 +422,30 @@ class Store:
                 (limit,),
             ).fetchall()
         return [self._row_to_submission(r) for r in rows]
+
+    # --- Viewer Deal Votes ---
+
+    def get_votes(self, episode_id: str) -> dict[str, int]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT robbery, fair_deal, call_buddy FROM episode_votes WHERE episode_id = ?",
+                (episode_id,),
+            ).fetchone()
+        if not row:
+            return {"robbery": 0, "fair_deal": 0, "call_buddy": 0}
+        return {
+            "robbery": int(row["robbery"]),
+            "fair_deal": int(row["fair_deal"]),
+            "call_buddy": int(row["call_buddy"]),
+        }
+
+    def add_vote(self, episode_id: str, kind: str) -> dict[str, int]:
+        if kind not in ("robbery", "fair_deal", "call_buddy"):
+            raise ValueError(f"Unsupported vote kind: {kind!r}")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO episode_votes (episode_id, robbery, fair_deal, call_buddy) VALUES (?, 0, 0, 0)",
+                (episode_id,),
+            )
+            conn.execute(f"UPDATE episode_votes SET {kind} = {kind} + 1 WHERE episode_id = ?", (episode_id,))
+        return self.get_votes(episode_id)

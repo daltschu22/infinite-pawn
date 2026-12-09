@@ -42,6 +42,10 @@ class SubmissionRequest(BaseModel):
         return value or "Walk-In Viewer"
 
 
+class VoteRequest(BaseModel):
+    kind: str = Field(..., pattern="^(robbery|fair_deal|call_buddy)$")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings.from_env()
     cfg.ensure_dirs()
@@ -60,6 +64,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not html_path.is_file():
             return HTMLResponse("<h1>Infinite Pawn</h1><p>Web UI missing.</p>")
         return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/health")
+    def api_health() -> dict[str, Any]:
+        counts = store.count_by_status()
+        return {"ok": True, "ready": counts.get("ready", 0), "scripted": counts.get("scripted", 0)}
 
     @app.get("/api/status")
     def api_status() -> dict[str, Any]:
@@ -115,6 +124,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "deal_closed": ep.deal_closed,
                 "duration_sec": ep.duration_sec,
                 "submitted_by": ep.submitted_by,
+                "votes": store.get_votes(ep.episode_id),
                 "video_url": f"/api/episodes/{ep.episode_id}/video",
                 "thumb_url": f"/api/episodes/{ep.episode_id}/thumb",
             }
@@ -176,10 +186,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": ep.status,
             "duration_sec": ep.duration_sec,
             "error": ep.error,
+            "votes": store.get_votes(ep.episode_id),
             "video_url": f"/api/episodes/{ep.episode_id}/video" if ep.status == "ready" else "",
             "thumb_url": f"/api/episodes/{ep.episode_id}/thumb" if ep.thumbnail_path else "",
             "script": json.loads(ep.script_json),
         }
+
+    @app.post("/api/episodes/{episode_id}/vote")
+    def api_episode_vote(episode_id: str, req: VoteRequest) -> dict[str, Any]:
+        ep = store.get_episode(episode_id)
+        if not ep:
+            raise HTTPException(status_code=404, detail="Episode not found")
+        return {"ok": True, "episode_id": episode_id, "votes": store.add_vote(episode_id, req.kind)}
 
     @app.get("/api/episodes/{episode_id}/video")
     def api_episode_video(episode_id: str) -> FileResponse:
