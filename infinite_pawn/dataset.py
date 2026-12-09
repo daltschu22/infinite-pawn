@@ -477,8 +477,10 @@ def _write_musubi_files(output_dir: Path, manifest: dict[str, Any], remote_root:
     (output_dir / "dataset.toml").write_text(toml, encoding="utf-8")
 
 
-def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str, Any]:
-    """Use the vision LLM (e.g. Qwen4-35B-FP8 on Spark) to filter out B-roll/graphics and write clean t2va captions."""
+def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: int = 6) -> dict[str, Any]:
+    """Use the vision LLM (e.g. Qwen4-35B-FP8 on Spark) in parallel to filter out B-roll/graphics and write clean t2va captions."""
+    import threading
+
     manifest_path = dataset_dir / "dataset.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     trigger = manifest["trigger"]
@@ -487,13 +489,19 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
     if settings.llm_api_key:
         headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
-    for item in manifest["items"]:
-        # Never resurrect clips already rejected (e.g. motion-rejected static trivia cards)
-        if item.get("captioned_by_vlm") or item.get("keep") is False:
-            continue
+    todo = [
+        item for item in manifest["items"]
+        if not item.get("captioned_by_vlm") and item.get("keep") is not False and (dataset_dir / item["frame"]).is_file()
+    ]
+    if not todo:
+        return manifest
+
+    lock = threading.Lock()
+    done_count = 0
+
+    def _caption_one(item: dict[str, Any]) -> None:
+        nonlocal done_count
         frame_path = dataset_dir / item["frame"]
-        if not frame_path.is_file():
-            continue
         b64 = base64.b64encode(frame_path.read_bytes()).decode("ascii")
         dialogue = item.get("dialogue", "")
 
@@ -526,7 +534,7 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
                 f"{settings.llm_url}/chat/completions",
                 headers=headers,
                 json=payload,
-                timeout=90,
+                timeout=120,
             )
             resp.raise_for_status()
             raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
@@ -538,16 +546,22 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
             cap = str(parsed.get("caption", "")).strip()
             if cap and not cap.lower().startswith(trigger.lower()):
                 cap = f"{trigger}, {cap}"
-            item["keep"] = keep
-            item["shot_type"] = shot_type
-            if cap:
-                item["caption"] = cap
-            item["captioned_by_vlm"] = True
-            log.info("VLM [%03d] keep=%s type=%s: %s", item["index"], keep, shot_type, item["caption"][:95])
-            _write_musubi_files(dataset_dir, manifest)
+            with lock:
+                item["keep"] = keep
+                item["shot_type"] = shot_type
+                if cap:
+                    item["caption"] = cap
+                item["captioned_by_vlm"] = True
+                done_count += 1
+                if done_count % 10 == 0 or done_count == len(todo):
+                    log.info("VLM captioned %d/%d clips (latest [%03d] keep=%s type=%s)", done_count, len(todo), item["index"], keep, shot_type)
+                    _write_musubi_files(dataset_dir, manifest)
         except Exception as exc:
             log.warning("VLM caption failed for clip %03d: %s", item["index"], exc)
 
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(_caption_one, todo))
+    _write_musubi_files(dataset_dir, manifest)
     return manifest
 
 

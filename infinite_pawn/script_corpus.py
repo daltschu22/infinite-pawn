@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import random
 import re
+import threading
 from typing import Any
 
 import requests
@@ -265,6 +266,7 @@ def build_structured_writer_sft(
     settings: Settings,
     *,
     max_deals: int = 250,
+    workers: int = 6,
 ) -> dict[str, Any]:
     """Distill real Pawn Stars deal transcripts into Infinite Pawn structured EpisodeScript JSON SFT pairs via LLM.
 
@@ -282,14 +284,12 @@ def build_structured_writer_sft(
 
     out_path = corpus_dir / "structured_sft.jsonl"
     done_ids: set[str] = set()
-    existing_rows: list[dict[str, Any]] = []
     if out_path.is_file():
         for ln in out_path.read_text(encoding="utf-8").splitlines():
             if not ln.strip():
                 continue
             try:
                 obj = json.loads(ln)
-                existing_rows.append(obj)
                 if obj.get("deal_id"):
                     done_ids.add(obj["deal_id"])
             except json.JSONDecodeError:
@@ -317,68 +317,78 @@ def build_structured_writer_sft(
         '"shots": [{"index": 1, "beat": "walk_in", "speaker": "customer", "dialogue": "...", "action": "...", "camera": "..."}]}'
     )
 
+    todo = [d for d in selected if d["deal_id"] not in done_ids]
+    log.info("Distilling %d remaining deals (%d already done) with %d parallel workers...", len(todo), len(done_ids), workers)
     created = 0
-    with out_path.open("a", encoding="utf-8") as fh:
-        for idx, deal in enumerate(selected, start=1):
-            did = deal["deal_id"]
-            if did in done_ids:
-                continue
-            prompt = (
-                f"Convert this real Pawn Stars deal transcript into our exact Infinite Pawn JSON schema:\n{schema_hint}\n\n"
-                f"REAL TRANSCRIPT ({deal['episode']}):\n{deal['transcript'][:3200]}"
-            )
-            payload = {
-                "model": settings.llm_model,
-                "messages": [
-                    {"role": "system", "content": sys_distill},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": 0.3,
-                "max_tokens": 2200,
-                "reasoning_effort": "none",
-            }
-            try:
-                resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=120)
-                resp.raise_for_status()
-                raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
-                raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
-                s, e = raw.find("{"), raw.rfind("}")
-                parsed = json.loads(raw[s : e + 1])
-                if not parsed.get("item_name") or len(parsed.get("shots") or []) < 4:
-                    continue
+    write_lock = threading.Lock()
 
-                item_name = str(parsed["item_name"]).strip()
-                asking = int(parsed.get("asking_price") or 1000)
-                arch = str(parsed.get("archetype") or "quick_counter_haggle")
-                train_row = {
-                    "deal_id": did,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are the head writer for INFINITE PAWN (besticandois.com), a sharp, authentic "
-                                "Las Vegas pawn-shop reality TV show trained on hundreds of real episodes. "
-                                "Return ONLY valid episode JSON with crisp 10-20 word dialogue per shot."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": (
-                                f'Write a complete INFINITE PAWN episode using archetype "{arch}" for item: '
-                                f'"{item_name}" (asking ${asking:,}).'
-                            ),
-                        },
-                        {"role": "assistant", "content": json.dumps(parsed, ensure_ascii=False)},
-                    ],
-                }
-                fh.write(json.dumps(train_row, ensure_ascii=False) + "\n")
-                fh.flush()
-                done_ids.add(did)
-                created += 1
-                if created % 10 == 0:
-                    log.info("Distilled %d/%d structured SFT deals (latest: %s)", len(done_ids), len(selected), item_name)
-            except Exception as exc:
-                log.warning("Skipping deal %s: %s", did, exc)
+    def _distill_one(deal: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+        did = deal["deal_id"]
+        prompt = (
+            f"Convert this real Pawn Stars deal transcript into our exact Infinite Pawn JSON schema:\n{schema_hint}\n\n"
+            f"REAL TRANSCRIPT ({deal['episode']}):\n{deal['transcript'][:3200]}"
+        )
+        payload = {
+            "model": settings.llm_model,
+            "messages": [
+                {"role": "system", "content": sys_distill},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.3,
+            "max_tokens": 2200,
+            "reasoning_effort": "none",
+        }
+        try:
+            resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=180)
+            resp.raise_for_status()
+            raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+            s, e = raw.find("{"), raw.rfind("}")
+            parsed = json.loads(raw[s : e + 1])
+            if not parsed.get("item_name") or len(parsed.get("shots") or []) < 4:
+                return did, None
+
+            item_name = str(parsed["item_name"]).strip()
+            asking = int(parsed.get("asking_price") or 1000)
+            arch = str(parsed.get("archetype") or "quick_counter_haggle")
+            train_row = {
+                "deal_id": did,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are the head writer for INFINITE PAWN (besticandois.com), a sharp, authentic "
+                            "Las Vegas pawn-shop reality TV show trained on hundreds of real episodes. "
+                            "Return ONLY valid episode JSON with crisp 10-20 word dialogue per shot."
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f'Write a complete INFINITE PAWN episode using archetype "{arch}" for item: '
+                            f'"{item_name}" (asking ${asking:,}).'
+                        ),
+                    },
+                    {"role": "assistant", "content": json.dumps(parsed, ensure_ascii=False)},
+                ],
+            }
+            return item_name, train_row
+        except Exception as exc:
+            log.warning("Skipping deal %s: %s", did, exc)
+            return did, None
+
+    with out_path.open("a", encoding="utf-8") as fh:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            for label, train_row in pool.map(_distill_one, todo):
+                if train_row is None:
+                    continue
+                with write_lock:
+                    fh.write(json.dumps(train_row, ensure_ascii=False) + "\n")
+                    fh.flush()
+                    done_ids.add(train_row["deal_id"])
+                    created += 1
+                    if created % 10 == 0:
+                        log.info("Distilled %d/%d structured SFT deals (latest: %s)", len(done_ids), len(selected), label)
 
     # Merge structured JSON SFT + raw dialogue SFT into unified `writer_sft.jsonl`
     combined_path = corpus_dir / "writer_sft.jsonl"

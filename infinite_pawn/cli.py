@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_bsft = sub.add_parser("build-writer-sft", help="Distill extracted real deals into structured JSON + dialogue SFT dataset for LLM LoRA training.")
     p_bsft.add_argument("--max-deals", type=int, default=250, help="Max real deals to distill into structured JSON SFT pairs.")
+    p_bsft.add_argument("--workers", type=int, default=6, help="Concurrent vLLM distillation requests.")
 
     p_twr = sub.add_parser("train-writer", help="Fine-tune a dedicated Pawn Stars scriptwriter LLM LoRA on DGX Spark.")
     p_twr.add_argument("--base-model", default="Qwen/Qwen3-14B", help="HuggingFace base model for bf16 LoRA training.")
@@ -423,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         if producer.spark_mode.configured and settings.spark_auto_switch:
             producer.spark_mode.switch_to(settings.spark_llm_mode)
         corpus_dir = settings.data_dir / "script_corpus"
-        res = build_structured_writer_sft(corpus_dir, settings, max_deals=args.max_deals)
+        res = build_structured_writer_sft(corpus_dir, settings, max_deals=args.max_deals, workers=args.workers)
         print(json.dumps(res, indent=2))
         return 0
 
