@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+from pathlib import Path
+import subprocess
 import time
 from typing import Any
 
@@ -110,11 +113,28 @@ class EndlessProducer:
                 thumbnail_path=str(thumb_jpg),
                 duration_sec=dur,
             )
+            self._maybe_sync_coolify()
             return str(final_mp4), dur
         except Exception as exc:
             log.exception("Failed rendering %s", episode_id)
             self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
             raise
+
+    def _maybe_sync_coolify(self) -> None:
+        """If configured with PAWN_COOLIFY_AUTO_SYNC=true, push newly ready episode to Coolify."""
+        if not (self.settings.coolify_auto_sync and self.settings.coolify_ssh and self.settings.coolify_app_uuid):
+            return
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
+        if not script_path.is_file():
+            return
+        env = dict(os.environ)
+        env["PAWN_DATA_DIR"] = str(self.settings.data_dir)
+        env["PAWN_COOLIFY_SSH"] = self.settings.coolify_ssh
+        env["PAWN_COOLIFY_APP_UUID"] = self.settings.coolify_app_uuid
+        try:
+            subprocess.run(["bash", str(script_path)], env=env, check=True)
+        except Exception as exc:
+            log.warning("Coolify auto-sync failed (episode is still saved locally): %s", exc)
 
     def _spark_mode_ready(self, target_mode: str) -> tuple[bool, str]:
         """Check Spark mode safely without letting a transient outage crash the 24/7 loop."""

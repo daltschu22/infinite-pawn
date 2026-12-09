@@ -41,7 +41,7 @@ if [ ! -d "\$ADAPTER" ]; then
   exit 1
 fi
 
-TRITON_CACHE_DIR="\$WORK/triton_cache" "\$VENV/bin/python" - "${BASE_MODEL}" "\$ADAPTER" <<'__PY__'
+TRITON_CACHE_DIR="\$WORK/triton_cache" "\$VENV/bin/python" -u - "${BASE_MODEL}" "\$ADAPTER" <<'__PY__'
 import json, sys, torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer

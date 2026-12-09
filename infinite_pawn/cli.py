@@ -135,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     p_tstwr.add_argument("--run-name", default="pawn_stars_writer_v1")
 
     sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
+    sub.add_parser("sync-coolify", help="Push ready episodes to Coolify and pull viewer submissions back into local DB.")
 
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
@@ -531,6 +532,20 @@ def main(argv: list[str] | None = None) -> int:
             backend.generate_music(caption, out_wav, lyrics="", seconds=secs, seed=seed)
             generated[fname] = str(out_wav)
         print(json.dumps(generated, indent=2))
+        return 0
+
+    if args.cmd == "sync-coolify":
+        import os as _os
+        import subprocess as _sp
+
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
+        env = dict(_os.environ)
+        env["PAWN_DATA_DIR"] = str(settings.data_dir)
+        if settings.coolify_ssh:
+            env["PAWN_COOLIFY_SSH"] = settings.coolify_ssh
+        if settings.coolify_app_uuid:
+            env["PAWN_COOLIFY_APP_UUID"] = settings.coolify_app_uuid
+        _sp.run(["bash", str(script_path)], env=env, check=True)
         return 0
 
     return 1

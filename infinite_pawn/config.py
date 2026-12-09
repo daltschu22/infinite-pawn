@@ -124,6 +124,11 @@ class Settings:
     enable_iptv: bool = False
     enable_submissions: bool = True
 
+    # Optional Coolify live-broadcast publisher
+    coolify_ssh: str = ""
+    coolify_app_uuid: str = ""
+    coolify_auto_sync: bool = False
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "infinite_pawn.db"
@@ -196,6 +201,9 @@ class Settings:
             port=_env_int("PAWN_PORT", 8095),
             enable_iptv=_env_bool("PAWN_ENABLE_IPTV", False),
             enable_submissions=_env_bool("PAWN_ENABLE_SUBMISSIONS", True),
+            coolify_ssh=os.environ.get("PAWN_COOLIFY_SSH", "").strip(),
+            coolify_app_uuid=os.environ.get("PAWN_COOLIFY_APP_UUID", "").strip(),
+            coolify_auto_sync=_env_bool("PAWN_COOLIFY_AUTO_SYNC", False),
         )
 
 
