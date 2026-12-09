@@ -30,8 +30,10 @@ def sync_and_train_lora(
     size: str = "small",
     save_every: int = 100,
     resume: bool = False,
+    video_only: bool = True,
+    frame_sample: int = 1,
 ) -> Path:
-    """Sync prepared dataset to Spark Studio and run musubi-tuner t2va LoRA training."""
+    """Sync prepared dataset to Spark Studio and run musubi-tuner MiniMax H3 LoRA training."""
     manifest_path = local_dataset_dir / "dataset.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Dataset manifest missing: {manifest_path}")
@@ -78,7 +80,46 @@ def sync_and_train_lora(
         log.info("Switching Spark to idle mode before musubi-tuner LoRA training for full GPU memory headroom")
         SparkModeClient(settings.spark_mode_url).switch_to("idle")
 
-    resume_flag = "--resume" if resume else ""
+    # Run Studio's train_lora.py with clean in-memory overrides for --video_only (prevents baked-in TV
+    # background music/SFX from contaminating audio) and frame_sample (avoids 95%-identical overlapping windows).
+    cli_args = [
+        "--home", studio_home,
+        "--dataset", remote_dataset_dir,
+        "--lora", lora_id,
+        "--name", name,
+        "--trigger", trigger,
+        "--kind", kind,
+        "--steps", str(int(steps)),
+        "--rank", str(int(rank)),
+        "--lr", str(lr),
+        "--size", size,
+        "--save-every", str(int(save_every)),
+    ]
+    if resume:
+        cli_args.append("--resume")
+
+    wrapper_py = (
+        "import re, sys\n"
+        "sys.path.insert(0, 'spark')\n"
+        "sys.path.insert(0, 'app')\n"
+        "import train, train_lora\n"
+        f"VIDEO_ONLY = {bool(video_only)!r}\n"
+        f"FRAME_SAMPLE = {max(1, int(frame_sample))!r}\n"
+        "_orig_toml = train.toml_text\n"
+        "def _patched_toml(folder, kinds, size='standard'):\n"
+        "    txt = _orig_toml(folder, kinds, size)\n"
+        "    return re.sub(r'frame_sample\\s*=\\s*\\d+', f'frame_sample = {FRAME_SAMPLE}', txt)\n"
+        "train.toml_text = _patched_toml\n"
+        "_orig_plan = train_lora.plan\n"
+        "def _patched_plan(args):\n"
+        "    run = _orig_plan(args)\n"
+        "    if VIDEO_ONLY and '--video_only' not in run['commands']['train']:\n"
+        "        run['commands']['train'].append('--video_only')\n"
+        "    return run\n"
+        "train_lora.plan = _patched_plan\n"
+        f"raise SystemExit(train_lora.main({cli_args!r}))\n"
+    )
+
     train_cmd = (
         "set -euo pipefail\n"
         f"set -a; source {shlex.quote(settings.spark_studio_env)}; set +a\n"
@@ -86,22 +127,19 @@ def sync_and_train_lora(
         "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
         "mkdir -p \"$HOME/infinite-pawn-tools/triton_cache\"\n"
         "export TRITON_CACHE_DIR=\"$HOME/infinite-pawn-tools/triton_cache\"\n"
-        f"{shlex.quote(settings.spark_studio_python)} spark/train_lora.py "
-        f"--home {shlex.quote(studio_home)} "
-        f"--dataset {shlex.quote(remote_dataset_dir)} "
-        f"--lora {shlex.quote(lora_id)} "
-        f"--name {shlex.quote(name)} "
-        f"--trigger {shlex.quote(trigger)} "
-        f"--kind {shlex.quote(kind)} "
-        f"--steps {int(steps)} "
-        f"--rank {int(rank)} "
-        f"--lr {lr} "
-        f"--size {shlex.quote(size)} "
-        f"--save-every {int(save_every)} "
-        f"{resume_flag}\n"
+        f"{shlex.quote(settings.spark_studio_python)} -u - <<'__TRAIN_WRAPPER__'\n"
+        f"{wrapper_py}"
+        "__TRAIN_WRAPPER__\n"
     )
 
-    log.info("Starting musubi-tuner MiniMax H3 t2va LoRA training on Spark (%s, %d steps, size=%s)", lora_id, steps, size)
+    log.info(
+        "Starting musubi-tuner MiniMax H3 LoRA training on Spark (%s, %d steps, size=%s, video_only=%s, frame_sample=%d)",
+        lora_id,
+        steps,
+        size,
+        video_only,
+        frame_sample,
+    )
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", ssh, "bash", "-s"] if ssh else ["bash", "-s"]
     proc = subprocess.run(cmd, input=train_cmd, text=True, check=False)
     if proc.returncode != 0:

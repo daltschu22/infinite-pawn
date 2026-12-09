@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     p_train.add_argument("--size", choices=("small", "standard"), default="small")
     p_train.add_argument("--save-every", type=int, default=100)
     p_train.add_argument("--resume", action="store_true")
+    p_train.add_argument("--with-audio", action="store_true", help="Supervise audio loss too (default is --video_only to avoid baking TV music into the LoRA).")
+    p_train.add_argument("--frame-sample", type=int, default=1, help="Number of 124-frame windows sampled per clip (default 1 avoids 95%% overlapping duplicates).")
 
     p_escr = sub.add_parser("extract-scripts", help="Extract complete Closed-Caption scripts and real deal segments from every episode.")
     p_escr.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
@@ -426,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
             size=args.size,
             save_every=args.save_every,
             resume=args.resume,
+            video_only=not args.with_audio,
+            frame_sample=args.frame_sample,
         )
         print(json.dumps({"lora_path_on_spark": str(lora_path)}, indent=2))
         return 0
