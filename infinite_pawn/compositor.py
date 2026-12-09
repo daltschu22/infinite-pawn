@@ -409,15 +409,36 @@ class EpisodeCompositor:
         """Compose final broadcast MP4 + thumbnail JPG and return (video_path, thumb_path, duration_sec)."""
         w, h = self.settings.video_width, self.settings.video_height
         fx = ensure_audio_fx(self.settings.audio_fx_dir)
+        bumper_rock = self.settings.audio_fx_dir / "bumper_rock.wav"
+        trivia_riff = self.settings.audio_fx_dir / "trivia_riff.wav"
         music3_bumper = self.settings.audio_fx_dir / "blues_bumper_music3.wav"
-        bumper_audio = music3_bumper if music3_bumper.is_file() else fx["blues_bumper"]
+        bumper_audio = (
+            bumper_rock
+            if bumper_rock.is_file()
+            else (music3_bumper if music3_bumper.is_file() else fx["blues_bumper"])
+        )
+        trivia_audio = (
+            trivia_riff
+            if trivia_riff.is_file()
+            else (bumper_rock if bumper_rock.is_file() else fx["blues_short"])
+        )
+        bed_candidates = [
+            p
+            for p in (
+                self.settings.audio_fx_dir / "bed_shop_groove.wav",
+                self.settings.audio_fx_dir / "bed_haggle_tension.wav",
+            )
+            if p.is_file()
+        ]
+        has_real_music = bumper_rock.is_file() or trivia_riff.is_file() or bool(bed_candidates)
 
         comp_dir = ep_dir / "composed"
         comp_dir.mkdir(parents=True, exist_ok=True)
 
         segments: list[Path] = []
 
-        # 1. Opening Vegas bumper card (2.4s with blues rock riff)
+        # 1. Opening Vegas bumper card (2.6s with punchy modern blues-rock guitar riff)
+        bumper_dur = 2.6
         item_ref = ep_dir / "refs" / "item.png"
         bumper_png = comp_dir / "bumper.png"
         render_bumper_card(script, self.bible, item_image=item_ref, width=w, height=h, output_path=bumper_png)
@@ -431,16 +452,17 @@ class EpisodeCompositor:
                 "-loop",
                 "1",
                 "-t",
-                "2.4",
+                f"{bumper_dur:.1f}",
                 "-i",
                 str(bumper_png),
                 "-i",
                 str(bumper_audio),
                 "-vf",
-                f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.25,fade=t=out:st=2.15:d=0.25,format=yuv420p",
+                f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st={bumper_dur - 0.25:.2f}:d=0.25,format=yuv420p",
                 "-af",
-                "atrim=0:2.4,afade=t=out:st=2.05:d=0.35,aresample=44100,"
-                "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur=2.400,atrim=0:2.400",
+                f"atrim=0:{bumper_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.05,"
+                f"afade=t=out:st={bumper_dur - 0.35:.2f}:d=0.35,aresample=44100,"
+                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur={bumper_dur:.3f},atrim=0:{bumper_dur:.3f}",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -458,7 +480,7 @@ class EpisodeCompositor:
                 "-b:a",
                 "192k",
                 "-t",
-                "2.400",
+                f"{bumper_dur:.3f}",
                 str(bumper_mp4),
             ],
             check=True,
@@ -485,12 +507,13 @@ class EpisodeCompositor:
                     "-i",
                     str(fact_png),
                     "-i",
-                    str(fx["blues_short"]),
+                    str(trivia_audio),
                     "-vf",
                     f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st=2.75:d=0.25,format=yuv420p",
                     "-af",
+                    "atrim=0:3.0,loudnorm=I=-18:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.1,afade=t=out:st=2.6:d=0.4,"
                     "aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
-                    "volume=0.55,apad=whole_dur=3.000,atrim=0:3.000",
+                    "apad=whole_dur=3.000,atrim=0:3.000",
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -514,7 +537,7 @@ class EpisodeCompositor:
                 check=True,
             )
 
-        # 2. Compose each shot with its custom lower-third chyron + optional transition sting
+        # 2. Compose each shot with its custom lower-third chyron + optional non-annoying SFX sting (cash register only when real music beds are active!)
         for shot, raw_clip in zip(script.shots, shot_clips):
             overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
             render_chyron_overlay(shot, self.bible, width=w, height=h, output_path=overlay_png)
@@ -522,7 +545,11 @@ class EpisodeCompositor:
 
             dur = max(1.0, probe_duration(raw_clip))
             has_audio = probe_has_audio(raw_clip)
-            sting_path = fx.get(shot.sting_before) if shot.sting_before else None
+            sting_key = shot.sting_before
+            # Drop the synthetic Karplus-Strong `blues_short` plink over dialogue when real broadcast music is active!
+            if sting_key == "blues_short" and has_real_music:
+                sting_key = ""
+            sting_path = fx.get(sting_key) if sting_key else None
 
             vfilter = (
                 f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
@@ -596,13 +623,14 @@ class EpisodeCompositor:
                 segments.append(fact_card_mp4)
                 fact_inserted = True
 
-        # 3. Concatenate bumper + all shots into final broadcast MP4
+        # 3. Concatenate bumper + all shots into assembled broadcast MP4
         concat_list = comp_dir / "concat.txt"
         concat_list.write_text(
             "\n".join(f"file '{seg.resolve().as_posix()}'" for seg in segments) + "\n",
             encoding="utf-8",
         )
         final_mp4 = ep_dir / "episode.mp4"
+        assembled_mp4 = comp_dir / "assembled_no_bed.mp4" if bed_candidates else final_mp4
         subprocess.run(
             [
                 "ffmpeg",
@@ -633,10 +661,67 @@ class EpisodeCompositor:
                 "192k",
                 "-movflags",
                 "+faststart",
-                str(final_mp4),
+                str(assembled_mp4),
             ],
             check=True,
         )
+
+        # 3b. Mix continuous broadcast-ducked reality-TV background music underscore under dialogue
+        if bed_candidates:
+            bed_idx = sum(ord(ch) for ch in script.episode_id) % len(bed_candidates)
+            bed_wav = bed_candidates[bed_idx]
+            total_dur = max(3.0, probe_duration(assembled_mp4))
+            bed_dur = max(0.5, total_dur - bumper_dur)
+            delay_ms = int(round(bumper_dur * 1000))
+            fade_out_st = max(0.2, bed_dur - 1.2)
+            # Sidechain-duck the instrumental blues-rock groove cleanly underneath the dialogue track
+            # so it breathes naturally between lines just like History Channel broadcast sound design!
+            bed_filter = (
+                "[0:a]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asplit=2[dlg][sc];"
+                f"[1:a]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"atrim=0:{bed_dur:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_st:.3f}:d=1.2,"
+                f"volume=0.16,adelay={delay_ms}|{delay_ms},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bed_raw];"
+                "[bed_raw][sc]sidechaincompress=threshold=0.03:ratio=4.5:attack=35:release=380:makeup=1[bed_ducked];"
+                "[dlg][bed_ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"alimiter=limit=0.95,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[aout]"
+            )
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(assembled_mp4),
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    str(bed_wav),
+                    "-filter_complex",
+                    bed_filter,
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "[aout]",
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    "-t",
+                    f"{total_dur:.3f}",
+                    str(final_mp4),
+                ],
+                check=True,
+            )
 
         # Verify output video and audio stream durations match (catches dropped/truncated audio tracks!)
         v_dur, a_dur = probe_stream_durations(final_mp4)

@@ -471,16 +471,47 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(backend, SparkStudioBackend):
             print("gen-music requires PAWN_VIDEO_BACKEND=spark_studio", file=sys.stderr)
             return 1
-        out_wav = settings.audio_fx_dir / "blues_bumper_music3.wav"
-        backend.generate_music(
-            "Modern heavy garage blues-rock electric guitar riff, crunchy overdriven Les Paul power chords, "
-            "punchy modern rock drums with snare crack, swaggering Las Vegas cable TV bumper energy like The Black Keys "
-            "meets ZZ Top, crisp tight studio mix, instrumental only, no vocals, no old-time acoustic folk",
-            out_wav,
-            seconds=10.0,
-            seed=108,
-        )
-        print(json.dumps({"music_wav": str(out_wav)}, indent=2))
+        tracks = [
+            (
+                "bumper_rock.wav",
+                16.0,
+                303,
+                "Pure instrumental modern garage blues-rock guitar riff, crunchy overdriven Gibson Les Paul electric guitar "
+                "playing a swaggering heavy pentatonic riff, punchy modern rock kick and snare drums, electric bass guitar, "
+                "The Black Keys meets Jack White cable reality TV show bumper energy, tight modern rock production, strictly instrumental, zero vocals, no singing, no shouting",
+            ),
+            (
+                "trivia_riff.wav",
+                14.0,
+                404,
+                "Pure instrumental cool modern blues-rock electric guitar transition cue, crisp overdriven Fender Telecaster "
+                "guitar riff with snappy snare drum hit and electric bass groove, History Channel reality TV commercial bumper feel, "
+                "strictly instrumental, zero vocals, no singing, no voices",
+            ),
+            (
+                "bed_shop_groove.wav",
+                65.0,
+                505,
+                "Pure instrumental understated modern reality TV background music underscore bed, cool laid-back Las Vegas "
+                "blues-rock groove at 96 BPM, warm rhythmic palm-muted electric guitar vamp, smooth electric bassline, light steady "
+                "kick and hi-hat drum pocket, unobtrusive television documentary underscore meant to sit quietly behind dialogue, "
+                "no lead solo, strictly instrumental, zero vocals, no singing",
+            ),
+            (
+                "bed_haggle_tension.wav",
+                55.0,
+                606,
+                "Pure instrumental modern reality TV negotiation tension underscore bed, steady driving 100 BPM muted bass guitar "
+                "pulse, subtle gritty low electric guitar rhythm chords, crisp light rimshot and hi-hat drums, cool suspenseful "
+                "appraisal television background music meant to sit under conversation, strictly instrumental, zero vocals, no singing",
+            ),
+        ]
+        generated: dict[str, str] = {}
+        for fname, secs, seed, caption in tracks:
+            out_wav = settings.audio_fx_dir / fname
+            backend.generate_music(caption, out_wav, lyrics="", seconds=secs, seed=seed)
+            generated[fname] = str(out_wav)
+        print(json.dumps(generated, indent=2))
         return 0
 
     return 1

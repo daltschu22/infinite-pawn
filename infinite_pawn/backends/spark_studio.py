@@ -296,8 +296,16 @@ class SparkStudioBackend(MediaBackend):
             prompt_file.unlink(missing_ok=True)
         return output_path
 
-    def generate_music(self, caption: str, output_path: Path, *, seconds: float = 12.0, seed: int = 7) -> Path:
-        """Generate authentic Vegas blues-rock bumper music using MiniMax Music 3 on DGX Spark."""
+    def generate_music(
+        self,
+        caption: str,
+        output_path: Path,
+        *,
+        lyrics: str = "",
+        seconds: float = 16.0,
+        seed: int = 7,
+    ) -> Path:
+        """Generate authentic Vegas blues-rock instrumental music using MiniMax Music 3 on DGX Spark."""
         output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
@@ -307,11 +315,11 @@ class SparkStudioBackend(MediaBackend):
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
             try:
                 rcaption = self._upload_text(caption, "caption.txt", rdir)
+                rlyrics = self._upload_text(lyrics, "lyrics.txt", rdir)
                 script = (
-                    f"CAPTION_TEXT=$(< {shlex.quote(rcaption)})\n"
                     f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
-                    f"--caption \"$CAPTION_TEXT\" --seconds {float(seconds):.1f} "
-                    f"--seed {int(seed)} -o {shlex.quote(rout)}"
+                    f"--caption-file {shlex.quote(rcaption)} --lyrics-file {shlex.quote(rlyrics)} "
+                    f"--seconds {float(seconds):.1f} --seed {int(seed)} -o {shlex.quote(rout)}"
                 )
                 self._run_shell(script, timeout=600)
                 self._download(rout, output_path)
@@ -323,12 +331,20 @@ class SparkStudioBackend(MediaBackend):
                 )
             return output_path
 
-        script = (
-            f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
-            f"--caption {shlex.quote(caption)} --seconds {float(seconds):.1f} "
-            f"--seed {int(seed)} -o {shlex.quote(str(output_path))}"
-        )
-        self._run_shell(script, timeout=600)
+        cap_file = output_path.with_suffix(".caption.txt")
+        lyr_file = output_path.with_suffix(".lyrics.txt")
+        cap_file.write_text(caption, encoding="utf-8")
+        lyr_file.write_text(lyrics, encoding="utf-8")
+        try:
+            script = (
+                f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
+                f"--caption-file {shlex.quote(str(cap_file))} --lyrics-file {shlex.quote(str(lyr_file))} "
+                f"--seconds {float(seconds):.1f} --seed {int(seed)} -o {shlex.quote(str(output_path))}"
+            )
+            self._run_shell(script, timeout=600)
+        finally:
+            cap_file.unlink(missing_ok=True)
+            lyr_file.unlink(missing_ok=True)
         return output_path
 
     def synthesize_voices_batch(self, takes: list[dict[str, Any]]) -> list[dict[str, Any]]:
