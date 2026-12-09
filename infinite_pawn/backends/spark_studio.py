@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import shlex
 import subprocess
+from typing import Any
 import uuid
 
 from ..config import Settings, nearest_valid_frames
@@ -302,3 +304,94 @@ class SparkStudioBackend(MediaBackend):
         )
         self._run_shell(script, timeout=600)
         return output_path
+
+    def synthesize_voices_batch(self, takes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Batch-synthesize dialogue WAVs via Fish Audio Drama 3 (single 18s load for all shots!).
+
+        Each item in `takes` is:
+            {"text": str, "output_path": Path, "seed": int,
+             "ref_audio": Path | None, "ref_text": str | None}
+        Returns list of {"output_path": Path, "audio_s": float}.
+        """
+        if not takes:
+            return []
+
+        run_id = uuid.uuid4().hex[:8]
+        rdir = f"{self.remote_tmp}/voice_{run_id}"
+        if self.is_remote:
+            self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
+
+        requests_payload: list[dict[str, Any]] = []
+        output_pairs: list[tuple[str, Path]] = []
+        uploaded_refs: dict[str, str] = {}
+
+        try:
+            for idx, take in enumerate(takes):
+                local_out = Path(take["output_path"])
+                local_out.parent.mkdir(parents=True, exist_ok=True)
+                target_wav = f"{rdir}/take_{idx:02d}.wav" if self.is_remote else str(local_out)
+                output_pairs.append((target_wav, local_out))
+                req: dict[str, Any] = {
+                    "text": f"<|speaker:0|>{str(take['text']).strip()}",
+                    "wav": target_wav,
+                    "seed": int(take.get("seed", 42 + idx)),
+                    "temperature": float(take.get("temperature", 0.9)),
+                    "top_k": int(take.get("top_k", 30)),
+                    "top_p": float(take.get("top_p", 0.9)),
+                    "max_frames": 450,
+                }
+                ref_audio = take.get("ref_audio")
+                ref_text = (take.get("ref_text") or "").strip()
+                if ref_audio and Path(ref_audio).is_file():
+                    ref_key = str(Path(ref_audio).resolve())
+                    if self.is_remote:
+                        if ref_key not in uploaded_refs:
+                            uploaded_refs[ref_key] = self._upload(Path(ref_audio), rdir)
+                        req["ref_audio"] = uploaded_refs[ref_key]
+                    else:
+                        req["ref_audio"] = ref_key
+                    if ref_text:
+                        req["ref_text"] = ref_text
+                requests_payload.append(req)
+
+            jsonl_blob = "\n".join(json.dumps(r, ensure_ascii=False) for r in requests_payload) + "\n"
+            # Stop ComfyUI first so Drama 3 (42 GB) has full headroom on GB10, run batch, then exit cleanly
+            script = (
+                "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
+                "DRAMA_DIR=\"${PREFIX:-/opt/imagination-studio/runtime}/drama3\"\n"
+                "DRAMA_BIN=\"${DRAMA3_CUDA_BIN:-$DRAMA_DIR/bin/drama3-generate}\"\n"
+                "DRAMA_LIB=\"${DRAMA3_CUDA_LIB:-$DRAMA_DIR/lib}\"\n"
+                "DRAMA_MODEL=\"${DRAMA3_CUDA_MODEL:-$HOME/models/drama-3}\"\n"
+                "DRAMA_CODEC=\"${DRAMA3_CUDA_CODEC:-$DRAMA_DIR/codec-v1.safetensors}\"\n"
+                "export LD_LIBRARY_PATH=\"$DRAMA_LIB:${LD_LIBRARY_PATH:-}\"\n"
+                "\"$DRAMA_BIN\" --model \"$DRAMA_MODEL\" --codec \"$DRAMA_CODEC\" --serve 1 <<'__DRAMA3_BATCH__'\n"
+                f"{jsonl_blob}"
+                "__DRAMA3_BATCH__\n"
+            )
+            out = self._run_shell(script, timeout=600)
+            answers: list[dict[str, Any]] = []
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        parsed = json.loads(line)
+                        if "audio_s" in parsed or "frames" in parsed or "wav" in parsed:
+                            answers.append(parsed)
+                    except json.JSONDecodeError:
+                        pass
+
+            results: list[dict[str, Any]] = []
+            for idx, (remote_wav, local_out) in enumerate(output_pairs):
+                if self.is_remote:
+                    self._download(remote_wav, local_out)
+                audio_s = float(answers[idx].get("audio_s", 5.0)) if idx < len(answers) else 5.0
+                log.info("Drama 3 synthesized %s (%.2fs)", local_out.name, audio_s)
+                results.append({"output_path": local_out, "audio_s": audio_s})
+            return results
+        finally:
+            if self.is_remote:
+                subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", self.ssh_target, f"rm -rf {shlex.quote(rdir)}"],
+                    check=False,
+                    timeout=30,
+                )

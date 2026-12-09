@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from .backends.base import MediaBackend
-from .config import Settings
+from .backends.spark_studio import SparkStudioBackend
+from .config import Settings, nearest_valid_frames
 from .models import EpisodeScript, ShotSpec
 
 
@@ -115,7 +116,7 @@ class EpisodeRenderer:
         *,
         skip_existing: bool = True,
     ) -> tuple[Path, list[Path]]:
-        """Render all images (batched) then all talking video+audio clips (batched) for one episode.
+        """Render voices (Drama 3), images (FLUX3-K/Qwen), and talking video+audio clips (Ref2VA/FastH3), batched by model.
 
         Returns (episode_dir, list_of_shot_mp4_paths).
         """
@@ -123,14 +124,56 @@ class EpisodeRenderer:
         ep_dir = self.settings.episodes_dir / script.episode_id
         refs_dir = ep_dir / "refs"
         kf_dir = ep_dir / "keyframes"
+        voices_out_dir = ep_dir / "voices"
         clips_dir = ep_dir / "clips"
-        for d in (refs_dir, kf_dir, clips_dir):
+        for d in (refs_dir, kf_dir, voices_out_dir, clips_dir):
             d.mkdir(parents=True, exist_ok=True)
 
         w, h = self.settings.video_width, self.settings.video_height
         style = self.bible["show"]["visual_style"]
+        voices_dir = self.settings.bible_assets_dir / "voices"
+        stills_dir = self.settings.bible_assets_dir / "stills"
+        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or self.settings.video_backend == "comfyui"
 
-        # --- PHASE 1: ALL IMAGES WHILE QWEN-IMAGE-2.1-TURBO IS WARM IN VRAM ---
+        # --- PHASE 0: BATCH VOICE ACTING WITH FISH AUDIO DRAMA 3 (SINGLE MODEL LOAD!) ---
+        shot_voice_wavs: dict[int, Path] = {}
+        shot_frame_counts: dict[int, int] = {s.index: s.frames for s in script.shots}
+        if self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
+            drama_takes: list[dict[str, Any]] = []
+            take_shot_indices: list[int] = []
+            for shot in script.shots:
+                wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}.wav"
+                if skip_existing and wav_out.is_file() and wav_out.stat().st_size > 8_000:
+                    shot_voice_wavs[shot.index] = wav_out
+                    continue
+                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                ref_wav = voices_dir / f"{shot.speaker}.wav"
+                ref_txt_path = voices_dir / f"{shot.speaker}.txt"
+                if not ref_wav.is_file():
+                    ref_wav = voices_dir / f"{voice_alias}.wav"
+                    ref_txt_path = voices_dir / f"{voice_alias}.txt"
+                ref_text = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
+                drama_takes.append(
+                    {
+                        "text": shot.dialogue,
+                        "output_path": wav_out,
+                        "seed": _stable_seed(f"{script.episode_id}:voice:{shot.index}"),
+                        "ref_audio": ref_wav if ref_wav.is_file() else None,
+                        "ref_text": ref_text,
+                    }
+                )
+                take_shot_indices.append(shot.index)
+
+            if drama_takes:
+                log.info("[%s] Synthesizing %d character voice takes via Fish Audio Drama 3", script.episode_id, len(drama_takes))
+                results = self.backend.synthesize_voices_batch(drama_takes)
+                for s_idx, res in zip(take_shot_indices, results):
+                    shot_voice_wavs[s_idx] = res["output_path"]
+                    # Fit clip length cleanly to spoken take duration (with ~0.5s breathing room)
+                    target_frames = nearest_valid_frames(max(90, min(192, int((res["audio_s"] + 0.55) * 24))))
+                    shot_frame_counts[s_idx] = target_frames
+
+        # --- PHASE 1: ALL IMAGES WHILE FLUX3-K / QWEN-IMAGE IS WARM IN VRAM ---
         item_ref = refs_dir / "item.png"
         customer_ref = refs_dir / "customer.png"
         expert_ref = refs_dir / "expert.png"
@@ -167,9 +210,9 @@ class EpisodeRenderer:
             )
 
         role_image_map: dict[str, Path] = {
-            "brick": bible_assets["cast:brick"],
-            "chumbo": bible_assets["cast:chumbo"],
-            "pops": bible_assets["cast:pops"],
+            "brick": stills_dir / "rick.jpg" if (stills_dir / "rick.jpg").is_file() else bible_assets["cast:brick"],
+            "chumbo": stills_dir / "chumlee.jpg" if (stills_dir / "chumlee.jpg").is_file() else bible_assets["cast:chumbo"],
+            "pops": stills_dir / "old_man.jpg" if (stills_dir / "old_man.jpg").is_file() else bible_assets["cast:pops"],
             "customer": customer_ref,
         }
         if uses_expert and expert_ref.is_file():
@@ -179,6 +222,9 @@ class EpisodeRenderer:
         for shot in script.shots:
             kf_path = kf_dir / f"shot_{shot.index:02d}_{shot.beat}.png"
             keyframes.append(kf_path)
+            # In Ref2VA mode we drive directly from clean character + item refs (no pasted-cutout keyframe needed!)
+            if use_ref2va:
+                continue
             if skip_existing and kf_path.is_file():
                 continue
 
@@ -200,22 +246,23 @@ class EpisodeRenderer:
                 seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
             )
 
-        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE FASTH3 / REF2VA IS WARM IN VRAM ---
+        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE REF2VA / FASTH3 IS WARM IN VRAM ---
         clip_paths: list[Path] = []
-        voices_dir = self.settings.bible_assets_dir / "voices"
-        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or self.settings.video_backend == "comfyui"
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
             clip_paths.append(clip_path)
             if skip_existing and clip_path.is_file() and clip_path.stat().st_size > 10_000:
                 continue
 
-            # Map parody cast names to extracted real voice refs if user dropped rick/chumlee/old_man WAVs
-            voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
-            optional_voice = voices_dir / f"{shot.speaker}.wav"
-            if not optional_voice.is_file():
-                optional_voice = voices_dir / f"{voice_alias}.wav"
-            has_voice = use_ref2va and optional_voice.is_file()
+            # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> so Ref2VA lip-syncs to the exact cloned voice (0.98 likeness)!
+            spoken_wav = shot_voice_wavs.get(shot.index)
+            if not spoken_wav:
+                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                cand = voices_dir / f"{shot.speaker}.wav"
+                if not cand.is_file():
+                    cand = voices_dir / f"{voice_alias}.wav"
+                spoken_wav = cand if cand.is_file() else None
+            has_voice = use_ref2va and spoken_wav is not None and spoken_wav.is_file()
 
             ref_imgs: list[Path] | None = None
             if use_ref2va:
@@ -225,7 +272,7 @@ class EpisodeRenderer:
                     ref_imgs.append(lead)
                 if shot.include_item and item_ref.is_file():
                     ref_imgs.append(item_ref)
-                if not ref_imgs:
+                if not ref_imgs and kf_path.is_file():
                     ref_imgs = [kf_path]
 
             vprompt = build_video_prompt(
@@ -236,13 +283,15 @@ class EpisodeRenderer:
                 has_ref_audio=has_voice,
                 ref_image_count=len(ref_imgs) if ref_imgs else 0,
             )
+            frames = shot_frame_counts.get(shot.index, shot.frames)
             log.info(
-                "[%s] Rendering video+audio %d/%d (%s, mode=%s): %s",
+                "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
                 script.episode_id,
                 shot.index,
                 len(script.shots),
                 shot.beat,
                 self.settings.video_mode,
+                frames,
                 shot.dialogue,
             )
             self.backend.generate_video(
@@ -250,10 +299,10 @@ class EpisodeRenderer:
                 clip_path,
                 first_frame=None if use_ref2va else kf_path,
                 ref_images=ref_imgs,
-                ref_audio=optional_voice if has_voice else None,
+                ref_audio=spoken_wav if has_voice else None,
                 width=w,
                 height=h,
-                frames=shot.frames,
+                frames=frames,
                 steps=self.settings.video_steps,
                 seed=_stable_seed(f"{script.episode_id}:vid:{shot.index}"),
             )

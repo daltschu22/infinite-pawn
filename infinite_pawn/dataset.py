@@ -570,16 +570,21 @@ def extract_voice_and_frame_refs(
                     ],
                     check=True,
                 )
+                transcript = " ".join(texts).strip()
+                txt_path = voices_dir / f"{sp}_{idx}.txt"
+                txt_path.write_text(transcript + "\n", encoding="utf-8")
                 if idx == 1:
                     (voices_dir / f"{sp}.wav").write_bytes(wav_path.read_bytes())
+                    (voices_dir / f"{sp}.txt").write_text(transcript + "\n", encoding="utf-8")
                     (stills_dir / f"{sp}.jpg").write_bytes(jpg_path.read_bytes())
                 found[sp].append(
                     {
                         "episode": ep.name,
                         "start": round(run_start, 2),
                         "duration": round(min(7.5, dur), 2),
-                        "transcript": " ".join(texts),
+                        "transcript": transcript,
                         "wav": str(wav_path),
+                        "txt": str(txt_path),
                         "still": str(jpg_path),
                     }
                 )
