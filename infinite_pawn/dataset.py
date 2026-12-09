@@ -24,6 +24,7 @@ SRT_TIME_RE = re.compile(
     r"(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 )
 SPEAKER_TAG_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9 .'-]{1,24})\]")
+COLON_SPEAKER_RE = re.compile(r"^\s*(?:[-–—]+\s*)?([A-Z][A-Z0-9 .'-]{1,22}):\s*")
 SCENE_PTS_RE = re.compile(r"pts_time:([0-9.]+)")
 NON_SPEAKER_TAGS = {
     "music", "laughing", "laughter", "applause", "sighs", "chuckles", "beep", "horn",
@@ -91,6 +92,15 @@ def extract_srt(video_path: Path) -> list[CaptionCue]:
                 break
 
         if not explicit_speaker:
+            cm = COLON_SPEAKER_RE.match(raw_text)
+            if cm:
+                tag = cm.group(1).strip()
+                if tag.lower() not in NON_SPEAKER_TAGS:
+                    speaker = tag
+                    last_speaker = tag
+                    explicit_speaker = True
+
+        if not explicit_speaker:
             if starts_new_turn or (t0 - last_end) > 2.5:
                 # A hyphen turn without a [Name] tag is a different speaker (usually customer/expert)
                 speaker = ""
@@ -100,6 +110,7 @@ def extract_srt(video_path: Path) -> list[CaptionCue]:
 
         last_end = t1
         clean_text = SPEAKER_TAG_RE.sub("", raw_text)
+        clean_text = COLON_SPEAKER_RE.sub("", clean_text)
         clean_text = re.sub(r"<[^>]+>", "", clean_text)
         clean_text = re.sub(r"^\s*[-–—]+\s*", "", clean_text)
         clean_text = re.sub(r"\s+", " ", clean_text).strip()
