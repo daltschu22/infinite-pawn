@@ -12,6 +12,7 @@ import re
 import subprocess
 from typing import Any
 
+from PIL import Image, ImageChops, ImageStat
 import requests
 
 from .config import Settings
@@ -352,6 +353,29 @@ def extract_training_dataset(
             ],
             check=True,
         )
+        # Check inter-frame motion between t=1.0s and t=4.2s to auto-reject static History trivia cards & frozen graphics
+        f_early = frames_dir / f"{idx:03d}_a.jpg"
+        f_late = frames_dir / f"{idx:03d}_b.jpg"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", "1.0", "-i", str(clip_path), "-vframes", "1", "-q:v", "4", str(f_early)],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(2.0, clip_seconds - 1.2):.2f}", "-i", str(clip_path), "-vframes", "1", "-q:v", "4", str(f_late)],
+            check=True,
+        )
+        motion_score = 10.0
+        try:
+            im_a = Image.open(f_early).convert("L").resize((160, 90))
+            im_b = Image.open(f_late).convert("L").resize((160, 90))
+            # Compare center 60% crop where trivia cards sit motionless
+            crop_box = (32, 18, 128, 72)
+            diff = ImageChops.difference(im_a.crop(crop_box), im_b.crop(crop_box))
+            motion_score = float(ImageStat.Stat(diff).mean[0])
+        finally:
+            f_early.unlink(missing_ok=True)
+            f_late.unlink(missing_ok=True)
+
         sp_label = {
             "rick": "Rick Harrison",
             "chumlee": "Chumlee",
@@ -373,10 +397,11 @@ def extract_training_dataset(
             "dialogue": item["dialogue"],
             "source_episode": item["episode"].name,
             "source_start": item["start"],
+            "motion_score": round(motion_score, 2),
             "caption": base_caption,
             "captioned_by_vlm": False,
-            "keep": True,
-            "shot_type": "unknown",
+            "keep": motion_score >= 3.2,
+            "shot_type": "static_card" if motion_score < 3.2 else "unknown",
         }
 
     records: list[dict[str, Any]] = []
@@ -594,3 +619,80 @@ def extract_voice_and_frame_refs(
 
     (refs_dir / "refs_manifest.json").write_text(json.dumps(found, indent=2), encoding="utf-8")
     return found
+
+
+def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, str]:
+    """Use the vision LLM to pick the clearest on-camera face portrait for each cast member from extracted stills."""
+    stills_dir = refs_dir / "stills"
+    manifest_path = refs_dir / "refs_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Run extract-refs first; missing {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    headers = {"Content-Type": "application/json"}
+    if settings.llm_api_key:
+        headers["Authorization"] = f"Bearer {settings.llm_api_key}"
+
+    descriptions = {
+        "rick": "Rick Harrison (stocky bald middle-aged man wearing a black Gold & Silver Pawn polo shirt)",
+        "chumlee": "Chumlee (heavyset younger man with long dark hair and beard/goatee wearing a black pawn shop shirt)",
+        "corey": "Corey Harrison (heavyset younger man with short hair and goatee/stubble, tattooed forearms, black shirt)",
+        "old_man": "Richard 'The Old Man' Harrison (elderly man with slicked-back silver-white hair and dark glasses)",
+    }
+
+    chosen: dict[str, str] = {}
+    for sp, desc in descriptions.items():
+        candidates: list[Path] = []
+        for entry in manifest.get(sp, []):
+            p = Path(entry["still"])
+            if p.is_file():
+                candidates.append(p)
+        # Also scan dataset frames if available so we always find a clean on-camera shot
+        ds_frames = sorted((settings.data_dir / "datasets" / "pawn_stars_v1" / "frames").glob("*.jpg"))
+        for p in ds_frames[:40]:
+            candidates.append(p)
+
+        best_path: Path | None = None
+        best_score = -1
+        for cand in candidates:
+            b64 = base64.b64encode(cand.read_bytes()).decode("ascii")
+            prompt = (
+                f"Does this broadcast TV frame clearly show {desc} facing mostly forward or 3/4 in a clean live-action "
+                "pawn shop shot (NOT an object closeup, NOT a document, NOT a trivia card, NOT someone else)? "
+                'Return ONLY JSON: {"match": true/false, "score": 0-10}'
+            )
+            payload = {
+                "model": settings.llm_model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                        ],
+                    }
+                ],
+                "temperature": 0.1,
+                "max_tokens": 80,
+                "reasoning_effort": "low",
+            }
+            try:
+                resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=60)
+                resp.raise_for_status()
+                raw = re.sub(r"<think>.*?</think>", "", resp.json()["choices"][0]["message"].get("content") or "", flags=re.DOTALL)
+                s, e = raw.find("{"), raw.rfind("}")
+                parsed = json.loads(raw[s : e + 1])
+                if parsed.get("match") and int(parsed.get("score", 0)) > best_score:
+                    best_score = int(parsed.get("score", 0))
+                    best_path = cand
+                    if best_score >= 9:
+                        break
+            except Exception as exc:
+                log.warning("VLM ref check failed for %s: %s", cand.name, exc)
+
+        if best_path:
+            canonical = stills_dir / f"{sp}.jpg"
+            canonical.write_bytes(best_path.read_bytes())
+            chosen[sp] = str(canonical)
+            log.info("Verified best portrait for %s (score=%d): %s -> %s", sp, best_score, best_path.name, canonical)
+    return chosen

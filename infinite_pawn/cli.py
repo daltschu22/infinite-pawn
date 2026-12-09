@@ -13,7 +13,12 @@ import uvicorn
 from .backends import create_backend
 from .backends.spark_studio import SparkStudioBackend
 from .config import Settings, load_show_bible
-from .dataset import caption_dataset_with_vlm, extract_training_dataset, extract_voice_and_frame_refs
+from .dataset import (
+    caption_dataset_with_vlm,
+    extract_training_dataset,
+    extract_voice_and_frame_refs,
+    verify_cast_refs_with_vlm,
+)
 from .db import Store
 from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
@@ -83,6 +88,13 @@ def main(argv: list[str] | None = None) -> int:
     p_refs = sub.add_parser("extract-refs", help="Extract clean solo voice WAVs and broadcast stills from real TV episodes.")
     p_refs.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
     p_refs.add_argument("--per-speaker", type=int, default=3)
+
+    sub.add_parser("verify-refs", help="Use the vision LLM to select the cleanest on-camera cast portraits for Ref2VA.")
+
+    p_tshot = sub.add_parser("test-shot", help="Render one quick reproducible Drama 3 -> Ref2VA Turbo voice+video test clip.")
+    p_tshot.add_argument("--speaker", default="chumbo", help="Cast speaker key (brick, chumbo, pops, rick, chumlee, corey, old_man).")
+    p_tshot.add_argument("--line", required=True, help="Exact dialogue line to synthesize and lip-sync.")
+    p_tshot.add_argument("-o", "--output", default="", help="Output MP4 path (defaults to data/test_shot.mp4).")
 
     p_train = sub.add_parser("train-lora", help="Sync dataset to DGX Spark and train a MiniMax H3 t2va LoRA via musubi-tuner.")
     p_train.add_argument("--name", default="pawn_stars_v1", help="Dataset/LoRA ID.")
@@ -193,6 +205,68 @@ def main(argv: list[str] | None = None) -> int:
         refs_dir = settings.bible_assets_dir
         found = extract_voice_and_frame_refs(Path(args.source_dir), refs_dir, per_speaker=args.per_speaker)
         print(json.dumps({k: len(v) for k, v in found.items()}, indent=2))
+        return 0
+
+    if args.cmd == "verify-refs":
+        chosen = verify_cast_refs_with_vlm(settings.bible_assets_dir, settings)
+        print(json.dumps(chosen, indent=2))
+        return 0
+
+    if args.cmd == "test-shot":
+        backend = create_backend(settings)
+        if not isinstance(backend, SparkStudioBackend):
+            print("test-shot requires PAWN_VIDEO_BACKEND=spark_studio", file=sys.stderr)
+            return 1
+        alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(args.speaker.lower(), args.speaker.lower())
+        voices_dir = settings.bible_assets_dir / "voices"
+        stills_dir = settings.bible_assets_dir / "stills"
+        ref_wav = voices_dir / f"{alias}.wav"
+        ref_txt_path = voices_dir / f"{alias}.txt"
+        ref_img = stills_dir / f"{alias}.jpg"
+        if not ref_img.is_file():
+            ref_img = settings.bible_assets_dir / "cast" / f"{args.speaker.lower()}.png"
+        if not ref_img.is_file():
+            print(f"No reference portrait found for {args.speaker} in {stills_dir} or cast/", file=sys.stderr)
+            return 1
+        out_mp4 = Path(args.output) if args.output else (settings.data_dir / f"test_shot_{alias}.mp4")
+        voice_wav = out_mp4.with_suffix(".voice.wav")
+        ref_text = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
+        audio_s = 5.2
+        if settings.voice_engine == "drama3":
+            res = backend.synthesize_voices_batch(
+                [
+                    {
+                        "text": args.line,
+                        "output_path": voice_wav,
+                        "seed": 42,
+                        "ref_audio": ref_wav if ref_wav.is_file() else None,
+                        "ref_text": ref_text,
+                    }
+                ]
+            )
+            audio_s = res[0]["audio_s"]
+        else:
+            voice_wav = ref_wav
+        from .config import nearest_valid_frames
+        frames = nearest_valid_frames(max(90, min(192, int((audio_s + 0.55) * 24))))
+        prompt = (
+            f"{(settings.lora_trigger + ', ') if settings.lora_trigger else ''}"
+            "Using <Picture 1> as the exact person and Las Vegas pawn shop setting, candid 2010s cable reality TV "
+            "broadcast footage. Standing behind the pawn counter angled 3/4 toward a customer off-camera, nodding "
+            f'naturally and speaking in the exact voice of <Audio 1>, saying: "{args.line}" '
+            "Natural lip movement matching every syllable, subtle handheld broadcast camera motion, quiet indoor pawn shop room tone."
+        )
+        backend.generate_video(
+            prompt,
+            out_mp4,
+            ref_images=[ref_img],
+            ref_audio=voice_wav if voice_wav.is_file() else None,
+            width=settings.video_width,
+            height=settings.video_height,
+            frames=frames,
+            seed=42,
+        )
+        print(json.dumps({"output": str(out_mp4), "voice_wav": str(voice_wav), "audio_s": round(audio_s, 2), "frames": frames}, indent=2))
         return 0
 
     if args.cmd == "train-lora":
