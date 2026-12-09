@@ -508,7 +508,7 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
         prompt = (
             "Inspect this single frame from a real Pawn Stars broadcast clip and return ONLY JSON:\n"
             "{\n"
-            '  "keep": true/false (FALSE if this is historical B-roll, illustration, animation, archival photo, title card, empty room, or has a giant TV price graphic covering the shot; TRUE ONLY if a real person is visible talking in the pawn shop, confessional, or outdoor parking lot),\n'
+            '  "keep": true/false (STRICTLY FALSE if ANY TV text graphic, lower-third name chyron, gold price banner like "$1,000"/"now $500", trivia box, or clipboard overlay appears anywhere in the frame; FALSE if historical B-roll, illustration, archival/black-and-white footage, hands-only closeup, desert shooting range, barbershop, or auto/hardware restoration shop; TRUE ONLY if a clean, graphic-free real person is clearly visible inside the Gold & Silver Pawn Shop counter/backroom, confessional room, or Vegas pawn shop parking lot),\n'
             '  "shot_type": "counter" | "confessional" | "parking_lot" | "broll" | "other",\n'
             '  "caption": "2 factual sentences for video+audio LoRA training: describe exact camera framing (3/4 counter angle, confessional, or parking lot), the visible person(s), clothing, shop lighting, any item on the counter, and that the speaker speaks naturally on camera saying: \\"' + dialogue.replace('"', "'") + '\\". Do NOT mention TV logos or overlays."\n'
             "}"
