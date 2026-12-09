@@ -38,6 +38,7 @@ const inputNotes = document.getElementById("input-notes");
 let liveMode = true;
 let currentEpisodeId = null;
 let loadedScriptForId = null;
+let lastUpNext = null;
 
 function fmtMoney(n) {
   return "$" + Number(n || 0).toLocaleString("en-US");
@@ -162,6 +163,7 @@ async function refreshChannel(forceSync = false) {
     upNextBox.textContent = "UP NEXT: Rendering pilot…";
   } else {
     setLiveBadge(`ON AIR (${data.playlist_count} DEALS)`, true);
+    lastUpNext = data.up_next || null;
     if (data.up_next) {
       upNextBox.textContent = `UP NEXT: ${data.up_next.title}`;
     }
@@ -344,11 +346,32 @@ async function checkDeepLink() {
 
 player.addEventListener("ended", () => {
   if (liveMode) {
+    const endedId = currentEpisodeId;
     currentEpisodeId = null;
-    refreshChannel(true);
+    // If server clock is a fraction of a second behind local playback end, advance cleanly to up_next
+    if (lastUpNext && lastUpNext.episode_id && lastUpNext.episode_id !== endedId) {
+      loadEpisodeIntoPlayer(lastUpNext, 0);
+      setTimeout(() => refreshChannel(false), 1500);
+    } else {
+      refreshChannel(true);
+    }
   } else {
     player.currentTime = 0;
     player.play().catch(() => {});
+  }
+});
+
+// Quick TV keyboard controls (ignore while typing in inputs/textareas)
+document.addEventListener("keydown", (ev) => {
+  const tag = (ev.target && ev.target.tagName) || "";
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+  if (ev.key === "m" || ev.key === "M") {
+    player.muted = !player.muted;
+    unmuteBtn.classList.toggle("hidden", !player.muted);
+  } else if (ev.key === " ") {
+    ev.preventDefault();
+    if (player.paused) player.play().catch(() => {});
+    else player.pause();
   }
 });
 

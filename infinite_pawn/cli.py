@@ -130,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
     p_twr.add_argument("--epochs", type=int, default=3)
     p_twr.add_argument("--rank", type=int, default=32)
 
+    p_tstwr = sub.add_parser("test-writer", help="Run 3 unseen open-ended prompts against the trained Pawn Stars Writer LoRA on Spark.")
+    p_tstwr.add_argument("--base-model", default="Qwen/Qwen3-14B")
+    p_tstwr.add_argument("--run-name", default="pawn_stars_writer_v1")
+
     sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
 
     args = parser.parse_args(argv)
@@ -461,6 +465,21 @@ def main(argv: list[str] | None = None) -> int:
         env["WRITER_EPOCHS"] = str(args.epochs)
         env["WRITER_LORA_RANK"] = str(args.rank)
         _sp.run(["bash", str(script_path), str(sft_path)], env=env, check=True)
+        return 0
+
+    if args.cmd == "test-writer":
+        import os as _os
+        import subprocess as _sp
+
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "test-writer-lora.sh"
+        env = dict(_os.environ)
+        if settings.spark_ssh:
+            env["PAWN_SPARK_SSH"] = settings.spark_ssh
+        if settings.spark_mode_url:
+            env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url
+        env["WRITER_BASE_MODEL"] = args.base_model
+        env["WRITER_RUN_NAME"] = args.run_name
+        _sp.run(["bash", str(script_path)], env=env, check=True)
         return 0
 
     if args.cmd == "gen-music":
