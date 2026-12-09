@@ -627,7 +627,8 @@ def extract_voice_and_frame_refs(
                 if idx == 1:
                     (voices_dir / f"{sp}.wav").write_bytes(wav_path.read_bytes())
                     (voices_dir / f"{sp}.txt").write_text(transcript + "\n", encoding="utf-8")
-                    (stills_dir / f"{sp}.jpg").write_bytes(jpg_path.read_bytes())
+                    if not (stills_dir / f"{sp}.jpg").is_file():
+                        (stills_dir / f"{sp}.jpg").write_bytes(jpg_path.read_bytes())
                 found[sp].append(
                     {
                         "episode": ep.name,
@@ -690,12 +691,14 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
                 if p.is_file() and p not in seen:
                     candidates.append(p)
                     seen.add(p)
-        # Also scan dataset frames if available so we always find a crisp, well-lit broadcast face shot
-        ds_frames = sorted((settings.data_dir / "datasets" / "pawn_stars_v1" / "frames").glob("*.jpg"))
-        for p in ds_frames[:120]:
-            if p not in seen:
-                candidates.append(p)
-                seen.add(p)
+        # Also scan dataset frames (preferring newest dataset dir like pawn_stars_v2) for crisp on-camera shots
+        ds_root = settings.data_dir / "datasets"
+        ds_dirs = sorted((d for d in ds_root.iterdir() if d.is_dir()), reverse=True) if ds_root.is_dir() else []
+        for ds_d in ds_dirs:
+            for p in sorted((ds_d / "frames").glob("*.jpg"))[:120]:
+                if p not in seen:
+                    candidates.append(p)
+                    seen.add(p)
 
         best_path: Path | None = None
         best_score = -1
