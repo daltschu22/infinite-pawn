@@ -12,6 +12,7 @@ import requests
 
 from .config import Settings, nearest_valid_frames
 from .models import EpisodeScript, ShotSpec
+from .script_corpus import sample_real_deal_excerpts
 
 
 SYSTEM_PROMPT = """You are the head writer for "INFINITE PAWN" (besticandois.com), a sharp, deadpan American cable reality TV show inspired by Pawn Stars, set at "Gold & Aluminum Pawn" in Las Vegas, Nevada.
@@ -268,12 +269,24 @@ class EpisodeWriter:
             else '  "expert_name": "",\n  "expert_credential": "",\n  "expert_visual_prompt": "",\n  "expert_voice": "",\n'
         )
 
+        corpus_dir = self.settings.data_dir / "script_corpus"
+        real_excerpts = sample_real_deal_excerpts(corpus_dir, count=2, max_chars=750)
+        style_reference_block = ""
+        if real_excerpts:
+            joined = "\n\n---\n\n".join(real_excerpts)
+            style_reference_block = (
+                "\nAUTHENTIC SHOW VOICE & HAGGLING RHYTHM REFERENCE (real Pawn Stars transcript excerpts — "
+                "study the dry humor, short punchy sentences, Vegas cadence, and negotiation phrasing; "
+                "DO NOT copy the specific items below, invent your own fresh item):\n"
+                f"{joined}\n"
+            )
+
         return f"""Write one complete episode of INFINITE PAWN using archetype: **{archetype['id']}**
 Archetype rule: {archetype['description']}
 {premise_instruction}
 Outcome requirement: {outcome_hint}
 Suggested exit-interview vibe (vary freely): {exit_vibes}
-
+{style_reference_block}
 Fixed Regular Cast:
 - Brick ({cast['brick']['chyron_title']}): {cast['brick']['role']}
 - Chumbo ({cast['chumbo']['chyron_title']}): {cast['chumbo']['role']}

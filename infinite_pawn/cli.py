@@ -22,6 +22,7 @@ from .dataset import (
 from .db import Store
 from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
+from .script_corpus import build_structured_writer_sft, extract_script_corpus
 from .server import create_app
 from .trainer import sync_and_train_lora
 
@@ -113,6 +114,19 @@ def main(argv: list[str] | None = None) -> int:
     p_train.add_argument("--size", choices=("small", "standard"), default="small")
     p_train.add_argument("--save-every", type=int, default=100)
     p_train.add_argument("--resume", action="store_true")
+
+    p_escr = sub.add_parser("extract-scripts", help="Extract complete Closed-Caption scripts and real deal segments from every episode.")
+    p_escr.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
+    p_escr.add_argument("--workers", type=int, default=8, help="Parallel subtitle extraction workers.")
+
+    p_bsft = sub.add_parser("build-writer-sft", help="Distill extracted real deals into structured JSON + dialogue SFT dataset for LLM LoRA training.")
+    p_bsft.add_argument("--max-deals", type=int, default=250, help="Max real deals to distill into structured JSON SFT pairs.")
+
+    p_twr = sub.add_parser("train-writer", help="Fine-tune a dedicated Pawn Stars scriptwriter LLM LoRA on DGX Spark.")
+    p_twr.add_argument("--base-model", default="Qwen/Qwen3-14B", help="HuggingFace base model for bf16 LoRA training.")
+    p_twr.add_argument("--run-name", default="pawn_stars_writer_v1")
+    p_twr.add_argument("--epochs", type=int, default=3)
+    p_twr.add_argument("--rank", type=int, default=32)
 
     sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
 
@@ -396,6 +410,42 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
         )
         print(json.dumps({"lora_path_on_spark": str(lora_path)}, indent=2))
+        return 0
+
+    if args.cmd == "extract-scripts":
+        corpus_dir = settings.data_dir / "script_corpus"
+        stats = extract_script_corpus(Path(args.source_dir), corpus_dir, workers=args.workers)
+        print(json.dumps(stats, indent=2))
+        return 0
+
+    if args.cmd == "build-writer-sft":
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to(settings.spark_llm_mode)
+        corpus_dir = settings.data_dir / "script_corpus"
+        res = build_structured_writer_sft(corpus_dir, settings, max_deals=args.max_deals)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.cmd == "train-writer":
+        import os as _os
+        import subprocess as _sp
+
+        sft_path = settings.data_dir / "script_corpus" / "writer_sft.jsonl"
+        if not sft_path.is_file():
+            sft_path = settings.data_dir / "script_corpus" / "dialogue_sft.jsonl"
+        if not sft_path.is_file():
+            print("Run `infinite-pawn extract-scripts` (and optionally `build-writer-sft`) first.", file=sys.stderr)
+            return 1
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "train-writer-lora.sh"
+        env = dict(_os.environ)
+        if settings.spark_ssh:
+            env["PAWN_SPARK_SSH"] = settings.spark_ssh
+        env["WRITER_BASE_MODEL"] = args.base_model
+        env["WRITER_RUN_NAME"] = args.run_name
+        env["WRITER_EPOCHS"] = str(args.epochs)
+        env["WRITER_LORA_RANK"] = str(args.rank)
+        _sp.run(["bash", str(script_path), str(sft_path)], env=env, check=True)
         return 0
 
     if args.cmd == "gen-music":
