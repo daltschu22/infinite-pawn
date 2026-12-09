@@ -176,9 +176,14 @@ def render_chyron_overlay(
         title_font = _load_font(max(14, int(19 * scale)), bold=True)
         sub_font = _load_font(max(11, int(13 * scale)), bold=False)
         tx = pad_x + stripe_w + int(12 * scale)
+        max_title_w = max(80, bar_w - stripe_w - int(24 * scale))
 
-        title_text = shot.chyron_title[:48]
-        sub_text = shot.chyron_subtitle[:62]
+        title_text = shot.chyron_title[:56]
+        while len(title_text) > 8 and draw.textbbox((0, 0), title_text, font=title_font)[2] > max_title_w:
+            title_text = title_text[:-2].rstrip() + "…"
+        sub_text = shot.chyron_subtitle[:70]
+        while len(sub_text) > 8 and draw.textbbox((0, 0), sub_text, font=sub_font)[2] > max_title_w:
+            sub_text = sub_text[:-2].rstrip() + "…"
         # Subtle drop shadow + gold/white text
         draw.text((tx + 1, bar_y + int(10 * scale) + 1), title_text, font=title_font, fill=(0, 0, 0, 220))
         draw.text((tx, bar_y + int(10 * scale)), title_text, font=title_font, fill=(252, 223, 132, 255))

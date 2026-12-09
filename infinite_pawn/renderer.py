@@ -397,7 +397,7 @@ class EpisodeRenderer:
                 elif shot.speaker == "customer":
                     ref_list = [plate_cust, customer_ref, item_ref]
                     edit_prompt = (
-                        f"Edit the real Gold & Silver Pawn Shop counter shot from image 1: replace the foreground foreground "
+                        f"Edit the real Gold & Silver Pawn Shop counter shot from image 1: replace the foreground "
                         f"person(s) at the counter with ONLY the exact customer from image 2 ({script.customer_visual_prompt}) "
                         f"standing at the glass display counter looking 3/4 across toward the pawn shop staff off-camera, and "
                         f"place the exact item from image 3 ({script.item_name}) sitting naturally on the glass display "
