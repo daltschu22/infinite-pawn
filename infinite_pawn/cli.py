@@ -195,10 +195,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "caption-dataset":
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to(settings.spark_llm_mode)
         ds_dir = settings.data_dir / "datasets" / args.name
         manifest = caption_dataset_with_vlm(ds_dir, settings)
         done = sum(1 for it in manifest["items"] if it.get("captioned_by_vlm"))
-        print(json.dumps({"dataset_dir": str(ds_dir), "captioned": done, "total": len(manifest["items"])}, indent=2))
+        kept = sum(1 for it in manifest["items"] if it.get("keep", True))
+        print(json.dumps({"dataset_dir": str(ds_dir), "captioned": done, "kept": kept, "total": len(manifest["items"])}, indent=2))
         return 0
 
     if args.cmd == "extract-refs":
@@ -208,11 +212,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "verify-refs":
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to(settings.spark_llm_mode)
         chosen = verify_cast_refs_with_vlm(settings.bible_assets_dir, settings)
         print(json.dumps(chosen, indent=2))
         return 0
 
     if args.cmd == "test-shot":
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to(settings.spark_video_mode)
         backend = create_backend(settings)
         if not isinstance(backend, SparkStudioBackend):
             print("test-shot requires PAWN_VIDEO_BACKEND=spark_studio", file=sys.stderr)
@@ -287,16 +297,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "gen-music":
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to(settings.spark_video_mode)
         backend = create_backend(settings)
         if not isinstance(backend, SparkStudioBackend):
             print("gen-music requires PAWN_VIDEO_BACKEND=spark_studio", file=sys.stderr)
             return 1
         out_wav = settings.audio_fx_dir / "blues_bumper_music3.wav"
         backend.generate_music(
-            "Gritty upbeat Las Vegas classic rock blues guitar riff, punchy electric slide guitar and drums, reality TV show bumper instrumental, no vocals",
+            "Modern heavy garage blues-rock electric guitar riff, crunchy overdriven Les Paul power chords, "
+            "punchy modern rock drums with snare crack, swaggering Las Vegas cable TV bumper energy like The Black Keys "
+            "meets ZZ Top, crisp tight studio mix, instrumental only, no vocals, no old-time acoustic folk",
             out_wav,
             seconds=10.0,
-            seed=42,
+            seed=108,
         )
         print(json.dumps({"music_wav": str(out_wav)}, indent=2))
         return 0
