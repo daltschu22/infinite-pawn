@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from .backends.base import MediaBackend
+from .backends.comfyui import ComfyUIBackend
 from .backends.spark_studio import SparkStudioBackend
 from .compositor import probe_duration
 from .config import Settings, nearest_valid_frames
 from .models import EpisodeScript, ShotSpec
+from .spark_mode import SparkModeClient
 
 
 log = logging.getLogger(__name__)
@@ -83,10 +85,20 @@ def build_video_prompt(
 class EpisodeRenderer:
     """Renders Show Bible assets and full episodes, batching all images before all videos to avoid VRAM reloads."""
 
-    def __init__(self, settings: Settings, bible: dict[str, Any], backend: MediaBackend):
+    def __init__(
+        self,
+        settings: Settings,
+        bible: dict[str, Any],
+        backend: MediaBackend,
+        *,
+        comfy_backend: ComfyUIBackend | None = None,
+        spark_mode: SparkModeClient | None = None,
+    ):
         self.settings = settings
         self.bible = bible
         self.backend = backend
+        self.comfy_backend = comfy_backend
+        self.spark_mode = spark_mode
 
     def ensure_show_bible(self, force: bool = False) -> dict[str, Path]:
         """Generate persistent reusable set plates and cast reference portraits once."""
@@ -144,8 +156,12 @@ class EpisodeRenderer:
         style = self.bible["show"]["visual_style"]
         voices_dir = self.settings.bible_assets_dir / "voices"
         stills_dir = self.settings.bible_assets_dir / "stills"
-        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or self.settings.video_backend == "comfyui"
-        uses_external_voice = use_ref2va or self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
+        use_comfy_video = self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
+        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or (
+            self.settings.video_backend == "comfyui" and not use_comfy_video
+        )
+        uses_external_voice = use_ref2va or use_comfy_video
+        skip_keyframe_edit = use_ref2va or use_comfy_video
 
         # --- PHASE 0: BATCH VOICE ACTING WITH FISH AUDIO DRAMA 3 (SINGLE MODEL LOAD!) ---
         # Skip Drama 3 in native fasth3 mode where Ref2VA/audio-driven lip-sync is NOT used.
@@ -237,8 +253,8 @@ class EpisodeRenderer:
         for shot in script.shots:
             kf_path = kf_dir / f"shot_{shot.index:02d}_{shot.beat}.png"
             keyframes.append(kf_path)
-            # In Ref2VA mode we drive directly from clean character + item refs (no pasted-cutout keyframe needed!)
-            if use_ref2va:
+            # In Ref2VA / InfiniteTalk / LTX-2.5 modes we drive directly from clean character + item refs (no pasted cutouts!)
+            if skip_keyframe_edit:
                 continue
             if skip_existing and kf_path.is_file():
                 continue
@@ -261,7 +277,14 @@ class EpisodeRenderer:
                 seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
             )
 
-        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE REF2VA / FASTH3 IS WARM IN VRAM ---
+        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE VIDEO MODEL IS WARM IN VRAM ---
+        video_backend: MediaBackend = self.backend
+        if use_comfy_video:
+            if self.spark_mode and self.spark_mode.configured and self.settings.spark_auto_switch:
+                log.info("[%s] Switching Spark to ComfyUI mode for %s batch rendering", script.episode_id, self.settings.video_mode)
+                self.spark_mode.switch_to("comfy")
+            video_backend = self.comfy_backend or ComfyUIBackend(self.settings)
+
         clip_paths: list[Path] = []
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
@@ -269,7 +292,7 @@ class EpisodeRenderer:
             if skip_existing and clip_path.is_file() and clip_path.stat().st_size > 10_000:
                 continue
 
-            # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> so Ref2VA lip-syncs to the exact cloned voice (0.98 likeness)!
+            # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> / driving audio
             spoken_wav = shot_voice_wavs.get(shot.index)
             if not spoken_wav:
                 voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
@@ -277,15 +300,15 @@ class EpisodeRenderer:
                 if not cand.is_file():
                     cand = voices_dir / f"{voice_alias}.wav"
                 spoken_wav = cand if cand.is_file() else None
-            has_voice = use_ref2va and spoken_wav is not None and spoken_wav.is_file()
+            has_voice = uses_external_voice and spoken_wav is not None and spoken_wav.is_file()
 
             ref_imgs: list[Path] | None = None
-            if use_ref2va:
+            if skip_keyframe_edit:
                 ref_imgs = []
                 lead = role_image_map.get(shot.speaker)
                 if lead and lead.is_file():
                     ref_imgs.append(lead)
-                if shot.include_item and item_ref.is_file():
+                if shot.include_item and item_ref.is_file() and use_ref2va:
                     ref_imgs.append(item_ref)
                 if not ref_imgs and kf_path.is_file():
                     ref_imgs = [kf_path]
@@ -294,9 +317,9 @@ class EpisodeRenderer:
                 shot,
                 script,
                 self.bible,
-                lora_trigger=self.settings.lora_trigger,
-                has_ref_audio=has_voice,
-                ref_image_count=len(ref_imgs) if ref_imgs else 0,
+                lora_trigger=self.settings.lora_trigger if use_ref2va else "",
+                has_ref_audio=has_voice and use_ref2va,
+                ref_image_count=len(ref_imgs) if (ref_imgs and use_ref2va) else 0,
             )
             frames = shot_frame_counts.get(shot.index, shot.frames)
             log.info(
@@ -309,10 +332,10 @@ class EpisodeRenderer:
                 frames,
                 shot.dialogue,
             )
-            self.backend.generate_video(
+            video_backend.generate_video(
                 vprompt,
                 clip_path,
-                first_frame=None if use_ref2va else kf_path,
+                first_frame=(ref_imgs[0] if ref_imgs else kf_path) if use_comfy_video else (None if use_ref2va else kf_path),
                 ref_images=ref_imgs,
                 ref_audio=spoken_wav if has_voice else None,
                 width=w,

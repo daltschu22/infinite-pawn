@@ -20,9 +20,10 @@
   Phase 1 — Black Forest Labs FLUX3-K (photorealistic images)
           │  • Episode item closeup, walk-in customer portrait, optional expert portrait
           ▼
-  Phase 2 — MiniMax H3 Ref2VA Turbo (bf16, 4 steps) + optional musubi-tuner t2va LoRA
-          │  • Lip-syncs character video directly to the Drama 3 cloned voice WAV (<Audio 1>)
-          │  • Anchored on broadcast reference frames (<Picture 1>) + item (<Picture 2>)
+  Phase 2 — Pluggable Lip-Sync Video Engine (pick best via `PAWN_VIDEO_MODE`)
+          │  • `infinitetalk`: MeiGen-AI InfiniteTalk + Wan 2.1 I2V 14B + LightX2V 4-step (wav2vec2 phoneme lip-sync)
+          │  • `ltx25`: Lightricks LTX-2.5 22B Distilled (Blackwell NVFP4, 8 steps, frozen Drama 3 audio tokens)
+          │  • `ref2va_turbo`: MiniMax H3 Ref2VA Turbo (bf16, 4 steps) + optional musubi-tuner t2va LoRA
           ▼
   Phase 3 — Broadcast Compositor (Pillow + FFmpeg + MiniMax Music 3)
           │  • Opening Vegas bumper card + MiniMax Music 3 blues-rock riff
@@ -50,7 +51,19 @@ Before running, accept the gated FLUX3-K license on Hugging Face (`https://huggi
 
 ```bash
 # Run locally on Spark, or remotely with PAWN_SPARK_SSH=user@spark:
-./scripts/setup-spark.sh
+./scripts/setup-spark.sh          # FLUX3-K, MiniMax H3 Ref2VA/Base, musubi-tuner, Drama 3, Music 3
+./scripts/setup-infinitetalk.sh   # Wan 2.1 I2V 14B, InfiniteTalk Single+Multi, LightX2V 4-step, wav2vec2
+./scripts/setup-ltx25.sh          # Lightricks LTX-2.5 22B Distilled (Blackwell NVFP4 + int8), Gemma4-12B, VAEs
+```
+
+### Benchmark All Video Engines Side-by-Side
+
+```bash
+infinite-pawn shootout \
+  --speaker rick \
+  --audio data/test_shot_rick_v2.voice.wav \
+  --line "Look, it's a neat piece of history. Best I can do is forty-five bucks." \
+  --models ltx25,infinitetalk
 ```
 
 This reproducibly installs and verifies:
@@ -106,6 +119,15 @@ infinite-pawn serve --port 8095
 # Terminal 2: Endless alternating script-writer + GPU episode factory
 infinite-pawn produce --buffer 10
 ```
+
+### Deploy `besticandois.com` on Coolify (Local or Production)
+
+This repo includes a Coolify-ready `docker-compose.yml`, `Dockerfile`, and `/api/health` endpoint:
+
+1. In Coolify, create a **New Resource → Public/Private Git Repository** pointing at this repo.
+2. Select **Docker Compose** build pack (uses `docker-compose.yml`).
+3. Assign your domain (local preview URL or `https://besticandois.com`) to service `web` on port **`8095`**.
+4. Optionally set `PAWN_SPARK_MODE_URL` in Coolify's environment variables so the top bar shows live DGX Spark GPU mode.
 
 ### Plex Live TV / Tunarr / Dispatcharr
 
