@@ -143,7 +143,16 @@ class EpisodeRenderer:
 
         Returns (episode_dir, list_of_shot_mp4_paths).
         """
-        bible_assets = self.ensure_show_bible(force=False)
+        # Only generate Show Bible fallback sets/cast plates if we actually need them (skip in pure ref/stills mode when stills exist)
+        use_comfy_video = self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
+        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or (
+            self.settings.video_backend == "comfyui" and not use_comfy_video
+        )
+        uses_external_voice = use_ref2va or use_comfy_video
+        skip_keyframe_edit = use_ref2va or use_comfy_video
+        stills_dir = self.settings.bible_assets_dir / "stills"
+        has_all_stills = all((stills_dir / f"{sp}.jpg").is_file() for sp in ("rick", "chumlee", "old_man"))
+        bible_assets = {} if (skip_keyframe_edit and has_all_stills) else self.ensure_show_bible(force=False)
         ep_dir = self.settings.episodes_dir / script.episode_id
         refs_dir = ep_dir / "refs"
         kf_dir = ep_dir / "keyframes"
@@ -155,13 +164,6 @@ class EpisodeRenderer:
         w, h = self.settings.video_width, self.settings.video_height
         style = self.bible["show"]["visual_style"]
         voices_dir = self.settings.bible_assets_dir / "voices"
-        stills_dir = self.settings.bible_assets_dir / "stills"
-        use_comfy_video = self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
-        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or (
-            self.settings.video_backend == "comfyui" and not use_comfy_video
-        )
-        uses_external_voice = use_ref2va or use_comfy_video
-        skip_keyframe_edit = use_ref2va or use_comfy_video
 
         # --- PHASE 0: BATCH VOICE ACTING WITH FISH AUDIO DRAMA 3 (SINGLE MODEL LOAD!) ---
         # Skip Drama 3 in native fasth3 mode where Ref2VA/audio-driven lip-sync is NOT used.
@@ -241,9 +243,9 @@ class EpisodeRenderer:
             )
 
         role_image_map: dict[str, Path] = {
-            "brick": stills_dir / "rick.jpg" if (stills_dir / "rick.jpg").is_file() else bible_assets["cast:brick"],
-            "chumbo": stills_dir / "chumlee.jpg" if (stills_dir / "chumlee.jpg").is_file() else bible_assets["cast:chumbo"],
-            "pops": stills_dir / "old_man.jpg" if (stills_dir / "old_man.jpg").is_file() else bible_assets["cast:pops"],
+            "brick": stills_dir / "rick.jpg" if (stills_dir / "rick.jpg").is_file() else bible_assets.get("cast:brick", stills_dir / "rick.jpg"),
+            "chumbo": stills_dir / "chumlee.jpg" if (stills_dir / "chumlee.jpg").is_file() else bible_assets.get("cast:chumbo", stills_dir / "chumlee.jpg"),
+            "pops": stills_dir / "old_man.jpg" if (stills_dir / "old_man.jpg").is_file() else bible_assets.get("cast:pops", stills_dir / "old_man.jpg"),
             "customer": customer_ref,
         }
         if uses_expert and expert_ref.is_file():
@@ -305,7 +307,10 @@ class EpisodeRenderer:
             ref_imgs: list[Path] | None = None
             if skip_keyframe_edit:
                 ref_imgs = []
-                lead = role_image_map.get(shot.speaker)
+                # Prefer set-specific real cast still (e.g. rick_counter_wide.jpg vs rick_confessional.jpg) when available
+                sp_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                set_still = stills_dir / f"{sp_alias}_{shot.set_name}.jpg"
+                lead = set_still if set_still.is_file() else role_image_map.get(shot.speaker)
                 if lead and lead.is_file():
                     ref_imgs.append(lead)
                 if shot.include_item and item_ref.is_file() and use_ref2va:
