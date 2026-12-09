@@ -1,0 +1,450 @@
+"""FFmpeg + Pillow broadcast compositor: History-Channel chyrons, Vegas bumper cards, blues stings, and episode stitching."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+import subprocess
+import textwrap
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from .audio_fx import ensure_audio_fx
+from .config import Settings
+from .models import EpisodeScript, ShotSpec
+
+
+log = logging.getLogger(__name__)
+
+FONT_BOLD_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+]
+FONT_REG_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+]
+
+
+def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = FONT_BOLD_CANDIDATES if bold else FONT_REG_CANDIDATES
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return ImageFont.truetype(candidate, size=size)
+    return ImageFont.load_default()
+
+
+def probe_duration(video_path: Path) -> float:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(res.stdout)
+    return float(data.get("format", {}).get("duration") or 0.0)
+
+
+def probe_has_audio(video_path: Path) -> bool:
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return bool(res.stdout.strip())
+
+
+def render_chyron_overlay(
+    shot: ShotSpec,
+    bible: dict[str, Any],
+    *,
+    width: int,
+    height: int,
+    output_path: Path,
+) -> Path:
+    """Create a transparent RGBA PNG with reality-TV brass lower-third chyron and corner channel bug."""
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    scale = width / 864.0
+
+    # --- Top-right subtle LIVE channel bug ---
+    bug_w = int(172 * scale)
+    bug_h = int(30 * scale)
+    bug_x = width - bug_w - int(18 * scale)
+    bug_y = int(14 * scale)
+    draw.rounded_rectangle(
+        [bug_x, bug_y, bug_x + bug_w, bug_y + bug_h],
+        radius=int(4 * scale),
+        fill=(14, 12, 10, 185),
+        outline=(212, 168, 67, 235),
+        width=max(1, int(2 * scale)),
+    )
+    # Red live dot
+    dot_r = int(4.5 * scale)
+    dot_cx = bug_x + int(14 * scale)
+    dot_cy = bug_y + bug_h // 2
+    draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(225, 45, 45, 255))
+    bug_font = _load_font(max(11, int(13 * scale)), bold=True)
+    show_title = str(bible["show"]["title"]).upper()
+    draw.text((dot_cx + int(10 * scale), bug_y + int(7 * scale)), f"{show_title}", font=bug_font, fill=(246, 224, 152, 245))
+
+    # --- Lower-third History-Channel style brass chyron ---
+    if shot.chyron_title or shot.chyron_subtitle:
+        pad_x = int(24 * scale)
+        bar_h = int(68 * scale)
+        bar_y = height - bar_h - int(22 * scale)
+        bar_w = int(width * 0.68)
+
+        # Dark charcoal main plate with gold trim
+        draw.rounded_rectangle(
+            [pad_x, bar_y, pad_x + bar_w, bar_y + bar_h],
+            radius=int(5 * scale),
+            fill=(16, 14, 12, 215),
+            outline=(206, 158, 52, 245),
+            width=max(1, int(2 * scale)),
+        )
+        # Left solid metallic gold accent stripe
+        stripe_w = int(8 * scale)
+        draw.rectangle([pad_x, bar_y, pad_x + stripe_w, bar_y + bar_h], fill=(224, 176, 62, 255))
+        # Subtle gold horizontal divider
+        draw.line(
+            [(pad_x + stripe_w + int(10 * scale), bar_y + int(39 * scale)), (pad_x + bar_w - int(12 * scale), bar_y + int(39 * scale))],
+            fill=(206, 158, 52, 130),
+            width=1,
+        )
+
+        title_font = _load_font(max(14, int(19 * scale)), bold=True)
+        sub_font = _load_font(max(11, int(13 * scale)), bold=False)
+        tx = pad_x + stripe_w + int(12 * scale)
+
+        title_text = shot.chyron_title[:48]
+        sub_text = shot.chyron_subtitle[:62]
+        # Subtle drop shadow + gold/white text
+        draw.text((tx + 1, bar_y + int(10 * scale) + 1), title_text, font=title_font, fill=(0, 0, 0, 220))
+        draw.text((tx, bar_y + int(10 * scale)), title_text, font=title_font, fill=(252, 223, 132, 255))
+        if sub_text:
+            draw.text((tx, bar_y + int(44 * scale)), sub_text, font=sub_font, fill=(235, 232, 224, 240))
+
+        # Optional price / verdict badge to the right of the lower-third
+        if shot.chyron_badge:
+            badge_font = _load_font(max(12, int(15 * scale)), bold=True)
+            bbox = draw.textbbox((0, 0), shot.chyron_badge, font=badge_font)
+            text_w = bbox[2] - bbox[0]
+            badge_w = text_w + int(24 * scale)
+            badge_h = int(34 * scale)
+            badge_x = min(width - badge_w - int(18 * scale), pad_x + bar_w + int(10 * scale))
+            badge_y = bar_y + (bar_h - badge_h) // 2
+
+            badge_upper = shot.chyron_badge.upper()
+            if "NO DEAL" in badge_upper or "REJECT" in badge_upper:
+                bg_fill = (165, 32, 32, 235)
+                border_col = (245, 160, 140, 255)
+            elif "DEAL!" in badge_upper or "CASH PAID" in badge_upper:
+                bg_fill = (28, 118, 54, 235)
+                border_col = (195, 245, 165, 255)
+            else:
+                bg_fill = (182, 132, 28, 240)
+                border_col = (255, 235, 165, 255)
+
+            draw.rounded_rectangle(
+                [badge_x, badge_y, badge_x + badge_w, badge_y + badge_h],
+                radius=int(4 * scale),
+                fill=bg_fill,
+                outline=border_col,
+                width=max(1, int(2 * scale)),
+            )
+            draw.text(
+                (badge_x + int(12 * scale), badge_y + int(7 * scale)),
+                shot.chyron_badge,
+                font=badge_font,
+                fill=(255, 255, 255, 255),
+            )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(output_path)
+    return output_path
+
+
+def render_bumper_card(
+    script: EpisodeScript,
+    bible: dict[str, Any],
+    *,
+    item_image: Path | None,
+    width: int,
+    height: int,
+    output_path: Path,
+) -> Path:
+    """Create a 16:9 Vegas Pawn Stars 'UP NEXT' opening title card."""
+    scale = width / 864.0
+    if item_image and item_image.is_file():
+        bg = Image.open(item_image).convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+        bg = bg.filter(ImageFilter.GaussianBlur(radius=max(2, int(4 * scale))))
+        veil = Image.new("RGBA", (width, height), (12, 9, 6, 178))
+        canvas = Image.alpha_composite(bg, veil)
+    else:
+        canvas = Image.new("RGBA", (width, height), (18, 14, 10, 255))
+
+    draw = ImageDraw.Draw(canvas)
+
+    # Outer Vegas brass double border
+    m = int(18 * scale)
+    draw.rectangle([m, m, width - m, height - m], outline=(218, 170, 58, 240), width=max(2, int(3 * scale)))
+    m2 = int(26 * scale)
+    draw.rectangle([m2, m2, width - m2, height - m2], outline=(160, 120, 38, 150), width=1)
+
+    # Top show banner pill
+    shop_name = f"{bible['show']['shop_name']}  •  {bible['show']['city']}"
+    pill_font = _load_font(max(12, int(15 * scale)), bold=True)
+    pb = draw.textbbox((0, 0), shop_name, font=pill_font)
+    pw = (pb[2] - pb[0]) + int(34 * scale)
+    ph = int(32 * scale)
+    px = (width - pw) // 2
+    py = int(48 * scale)
+    draw.rounded_rectangle([px, py, px + pw, py + ph], radius=int(4 * scale), fill=(196, 146, 36, 240))
+    draw.text((px + int(17 * scale), py + int(7 * scale)), shop_name, font=pill_font, fill=(18, 13, 6, 255))
+
+    # Main item title (wrapped nicely)
+    title_font = _load_font(max(22, int(32 * scale)), bold=True)
+    lines = textwrap.wrap(script.item_name.upper(), width=28)[:3]
+    y_cursor = int(122 * scale)
+    for line in lines:
+        lb = draw.textbbox((0, 0), line, font=title_font)
+        lw = lb[2] - lb[0]
+        lx = (width - lw) // 2
+        draw.text((lx + 2, y_cursor + 2), line, font=title_font, fill=(0, 0, 0, 220))
+        draw.text((lx, y_cursor), line, font=title_font, fill=(255, 232, 154, 255))
+        y_cursor += int(42 * scale)
+
+    # Asking price callout
+    ask_text = f"ASKING PRICE: ${script.asking_price:,}"
+    ask_font = _load_font(max(18, int(24 * scale)), bold=True)
+    ab = draw.textbbox((0, 0), ask_text, font=ask_font)
+    aw = ab[2] - ab[0]
+    ay = max(y_cursor + int(16 * scale), int(272 * scale))
+    draw.rounded_rectangle(
+        [(width - aw) // 2 - int(18 * scale), ay - int(8 * scale), (width + aw) // 2 + int(18 * scale), ay + int(36 * scale)],
+        radius=int(5 * scale),
+        fill=(145, 26, 26, 230),
+        outline=(255, 200, 110, 240),
+        width=max(1, int(2 * scale)),
+    )
+    draw.text(((width - aw) // 2, ay), ask_text, font=ask_font, fill=(255, 255, 255, 255))
+
+    # Bottom teaser tagline
+    tag_font = _load_font(max(12, int(15 * scale)), bold=False)
+    tag = script.bumper_tagline[:74]
+    tb = draw.textbbox((0, 0), tag, font=tag_font)
+    tw = tb[2] - tb[0]
+    draw.text(((width - tw) // 2, height - int(76 * scale)), tag, font=tag_font, fill=(236, 228, 210, 240))
+
+    if script.submitted_by:
+        sub_font = _load_font(max(11, int(13 * scale)), bold=True)
+        sub_txt = f"VIEWER WALK-IN SUBMITTED BY {script.submitted_by.upper()}"
+        sb = draw.textbbox((0, 0), sub_txt, font=sub_font)
+        draw.text(((width - (sb[2] - sb[0])) // 2, height - int(48 * scale)), sub_txt, font=sub_font, fill=(242, 198, 86, 235))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(output_path, quality=95)
+    return output_path
+
+
+class EpisodeCompositor:
+    """Stitches rendered talking clips with chyrons, Vegas bumpers, and acoustic-blues stings."""
+
+    def __init__(self, settings: Settings, bible: dict[str, Any]):
+        self.settings = settings
+        self.bible = bible
+
+    def compose_episode(
+        self,
+        script: EpisodeScript,
+        ep_dir: Path,
+        shot_clips: list[Path],
+    ) -> tuple[Path, Path, float]:
+        """Compose final broadcast MP4 + thumbnail JPG and return (video_path, thumb_path, duration_sec)."""
+        w, h = self.settings.video_width, self.settings.video_height
+        fx = ensure_audio_fx(self.settings.audio_fx_dir)
+
+        comp_dir = ep_dir / "composed"
+        comp_dir.mkdir(parents=True, exist_ok=True)
+
+        segments: list[Path] = []
+
+        # 1. Opening Vegas bumper card (2.4s with acoustic blues riff)
+        item_ref = ep_dir / "refs" / "item.png"
+        bumper_png = comp_dir / "bumper.png"
+        render_bumper_card(script, self.bible, item_image=item_ref, width=w, height=h, output_path=bumper_png)
+        bumper_mp4 = comp_dir / "00_bumper.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-loop",
+                "1",
+                "-t",
+                "2.4",
+                "-i",
+                str(bumper_png),
+                "-i",
+                str(fx["blues_bumper"]),
+                "-vf",
+                f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.25,fade=t=out:st=2.15:d=0.25,format=yuv420p",
+                "-af",
+                "aresample=44100,aformat=channel_layouts=stereo",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-shortest",
+                str(bumper_mp4),
+            ],
+            check=True,
+        )
+        segments.append(bumper_mp4)
+
+        # 2. Compose each shot with its custom lower-third chyron + optional transition sting
+        for shot, raw_clip in zip(script.shots, shot_clips):
+            overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
+            render_chyron_overlay(shot, self.bible, width=w, height=h, output_path=overlay_png)
+            out_seg = comp_dir / f"{shot.index:02d}_{shot.beat}.mp4"
+
+            dur = max(1.0, probe_duration(raw_clip))
+            has_audio = probe_has_audio(raw_clip)
+            sting_path = fx.get(shot.sting_before) if shot.sting_before else None
+
+            # Smooth chyron overlay + normalized broadcast video/audio
+            vfilter = (
+                f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1[base];"
+                f"[1:v]format=rgba,fade=t=in:st=0.25:d=0.25:alpha=1[ovr];"
+                f"[base][ovr]overlay=0:0:shortest=1,format=yuv420p[vout]"
+            )
+
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(raw_clip), "-loop", "1", "-t", f"{dur:.3f}", "-i", str(overlay_png)]
+
+            if sting_path and sting_path.is_file():
+                cmd += ["-i", str(sting_path)]
+                if has_audio:
+                    afilter = (
+                        "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
+                        "loudnorm=I=-16:TP=-1.5:LRA=11[speech];"
+                        "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
+                        "[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+                    )
+                else:
+                    afilter = (
+                        f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[sil];"
+                        "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[sting];"
+                        "[sil][sting]amix=inputs=2:duration=first:normalize=0[aout]"
+                    )
+            else:
+                if has_audio:
+                    afilter = (
+                        "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
+                        "loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+                    )
+                else:
+                    afilter = f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[aout]"
+
+            cmd += [
+                "-filter_complex",
+                f"{vfilter};{afilter}",
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-t",
+                f"{dur:.3f}",
+                str(out_seg),
+            ]
+            subprocess.run(cmd, check=True)
+            segments.append(out_seg)
+
+        # 3. Concatenate bumper + all shots into final broadcast MP4
+        concat_list = comp_dir / "concat.txt"
+        concat_list.write_text(
+            "\n".join(f"file '{seg.resolve().as_posix()}'" for seg in segments) + "\n",
+            encoding="utf-8",
+        )
+        final_mp4 = ep_dir / "episode.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_list),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "20",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(final_mp4),
+            ],
+            check=True,
+        )
+
+        # 4. Crisp thumbnail (use bumper or first shot keyframe)
+        thumb_jpg = ep_dir / "thumbnail.jpg"
+        Image.open(bumper_png).convert("RGB").save(thumb_jpg, quality=90)
+
+        total_dur = probe_duration(final_mp4)
+        log.info("[%s] Composed broadcast episode: %s (%.1fs)", script.episode_id, final_mp4, total_dur)
+        return final_mp4, thumb_jpg, total_dur

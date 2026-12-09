@@ -1,0 +1,165 @@
+"""Configuration loader for Infinite Pawn."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    """Populate os.environ from a local .env file without overriding existing vars."""
+    env_path = path or (ROOT_DIR / ".env")
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw.strip())
+
+
+def nearest_valid_frames(frames: int) -> int:
+    """MiniMax H3 / FastH3 requires frame counts of the form 17n + 5 (e.g. 73, 90, 124, 158, 192)."""
+    n = max(2, round((frames - 5) / 17))
+    return 17 * n + 5
+
+
+@dataclass
+class Settings:
+    data_dir: Path = field(default_factory=lambda: ROOT_DIR / "data")
+    bible_path: Path = field(default_factory=lambda: ROOT_DIR / "bible" / "show.yaml")
+    web_dir: Path = field(default_factory=lambda: ROOT_DIR / "web")
+
+    # LLM writer
+    llm_url: str = "http://localhost:8000/v1"
+    llm_model: str = "spark"
+    llm_api_key: str = ""
+
+    # Video/image backend ("spark_studio" or "comfyui")
+    video_backend: str = "spark_studio"
+
+    # spark_studio settings
+    spark_ssh: str = ""
+    spark_studio_app: str = "/opt/imagination-studio/app"
+    spark_studio_env: str = "/etc/default/spark-studio"
+    spark_studio_python: str = "/opt/imagination-studio/runtime/venv/bin/python"
+    spark_remote_tmp: str = "/tmp/infinite-pawn-work"
+
+    # Generic ComfyUI HTTP settings
+    comfy_url: str = "http://localhost:8188"
+
+    # Optional Spark Mode Switcher
+    spark_mode_url: str = ""
+    spark_auto_switch: bool = False
+    spark_llm_mode: str = "qwen4_fp8"
+    spark_video_mode: str = "studio"
+
+    # Video parameters
+    video_width: int = 864
+    video_height: int = 480
+    video_frames: int = 124
+    video_steps: int = 8
+
+    # Server
+    host: str = "0.0.0.0"
+    port: int = 8095
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "infinite_pawn.db"
+
+    @property
+    def bible_assets_dir(self) -> Path:
+        return self.data_dir / "bible"
+
+    @property
+    def episodes_dir(self) -> Path:
+        return self.data_dir / "episodes"
+
+    @property
+    def audio_fx_dir(self) -> Path:
+        return self.data_dir / "audio_fx"
+
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.bible_assets_dir.mkdir(parents=True, exist_ok=True)
+        (self.bible_assets_dir / "sets").mkdir(parents=True, exist_ok=True)
+        (self.bible_assets_dir / "cast").mkdir(parents=True, exist_ok=True)
+        self.episodes_dir.mkdir(parents=True, exist_ok=True)
+        self.audio_fx_dir.mkdir(parents=True, exist_ok=True)
+
+    @classmethod
+    def from_env(cls, dotenv_path: Path | None = None) -> "Settings":
+        load_dotenv(dotenv_path)
+        data_raw = os.environ.get("PAWN_DATA_DIR", "./data")
+        data_dir = Path(data_raw)
+        if not data_dir.is_absolute():
+            data_dir = (ROOT_DIR / data_dir).resolve()
+
+        bible_raw = os.environ.get("PAWN_BIBLE_PATH")
+        bible_path = Path(bible_raw) if bible_raw else (ROOT_DIR / "bible" / "show.yaml")
+
+        width = (_env_int("PAWN_VIDEO_WIDTH", 864) // 32) * 32
+        height = (_env_int("PAWN_VIDEO_HEIGHT", 480) // 32) * 32
+        frames = nearest_valid_frames(_env_int("PAWN_VIDEO_FRAMES", 124))
+
+        return cls(
+            data_dir=data_dir,
+            bible_path=bible_path,
+            llm_url=os.environ.get("PAWN_LLM_URL", "http://localhost:8000/v1").rstrip("/"),
+            llm_model=os.environ.get("PAWN_LLM_MODEL", "spark"),
+            llm_api_key=os.environ.get("PAWN_LLM_API_KEY", ""),
+            video_backend=os.environ.get("PAWN_VIDEO_BACKEND", "spark_studio").strip().lower(),
+            spark_ssh=os.environ.get("PAWN_SPARK_SSH", "").strip(),
+            spark_studio_app=os.environ.get("PAWN_SPARK_STUDIO_APP", "/opt/imagination-studio/app"),
+            spark_studio_env=os.environ.get("PAWN_SPARK_STUDIO_ENV", "/etc/default/spark-studio"),
+            spark_studio_python=os.environ.get(
+                "PAWN_SPARK_STUDIO_PYTHON",
+                "/opt/imagination-studio/runtime/venv/bin/python",
+            ),
+            spark_remote_tmp=os.environ.get("PAWN_SPARK_REMOTE_TMP", "/tmp/infinite-pawn-work"),
+            comfy_url=os.environ.get("PAWN_COMFY_URL", "http://localhost:8188").rstrip("/"),
+            spark_mode_url=os.environ.get("PAWN_SPARK_MODE_URL", "").rstrip("/"),
+            spark_auto_switch=_env_bool("PAWN_SPARK_AUTO_SWITCH", False),
+            spark_llm_mode=os.environ.get("PAWN_SPARK_LLM_MODE", "qwen4_fp8"),
+            spark_video_mode=os.environ.get("PAWN_SPARK_VIDEO_MODE", "studio"),
+            video_width=max(256, width),
+            video_height=max(256, height),
+            video_frames=frames,
+            video_steps=max(1, _env_int("PAWN_VIDEO_STEPS", 8)),
+            host=os.environ.get("PAWN_HOST", "0.0.0.0"),
+            port=_env_int("PAWN_PORT", 8095),
+        )
+
+
+def load_show_bible(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid show bible YAML: {path}")
+    return data

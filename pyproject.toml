@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infinite-pawn"
+version = "0.1.0"
+description = "Endless AI-generated Pawn Stars deals — automated scriptwriter, DGX Spark video+audio pipeline, chyron compositor, and 24/7 web/Plex TV channel."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "pillow>=10.0.0",
+    "pyyaml>=6.0.0",
+    "requests>=2.31.0",
+    "uvicorn>=0.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+infinite-pawn = "infinite_pawn.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["infinite_pawn*"]

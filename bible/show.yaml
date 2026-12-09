@@ -1,0 +1,122 @@
+show:
+  title: "INFINITE PAWN"
+  shop_name: "GOLD & ALUMINUM PAWN"
+  city: "LAS VEGAS, NV"
+  channel_number: "CH 42"
+  tagline: "YOU NEVER KNOW WHAT'S GONNA WALK THROUGH THAT DOOR"
+  visual_style: >-
+    Candid 2010s American cable reality television aesthetic, handheld ENG broadcast camera,
+    slightly harsh overhead fluorescent shop lighting, natural skin texture, shallow depth of field,
+    no cinematic color grading, authentic Las Vegas pawn shop documentary feel.
+
+sets:
+  counter_wide:
+    description: "Main glass display counter inside Gold & Aluminum Pawn Shop"
+    prompt: >-
+      Wide interior shot of a bustling Las Vegas pawn shop counter. Long glass display case filled
+      with vintage watches, brass trinkets, antique memorabilia, neon beer signs, guitars and framed
+      sports jerseys covering wood-paneled walls in the background. A black velvet appraisal mat sits
+      on top of the glass counter. Bright overhead fluorescent reality-TV lighting, candid handheld
+      broadcast camera aesthetic, sharp focus, no people in frame.
+
+  confessional:
+    description: "Talking-head interview spot with blurred pawn shop shelves behind"
+    prompt: >-
+      Empty reality TV confessional interview background inside a cluttered Las Vegas pawn shop,
+      warm brass lamps, antique guitars, neon signs and wooden display shelves softly blurred in
+      shallow depth of field bokeh, medium close-up camera framing, authentic 2010s cable TV
+      interview lighting, no people in frame.
+
+  parking_lot:
+    description: "Sun-bleached Las Vegas parking lot right outside the pawn shop"
+    prompt: >-
+      Bright sun-bleached Las Vegas asphalt parking lot outside a beige stucco pawn shop building
+      with bold gold and black signage reading GOLD AND ALUMINUM PAWN, palm trees, parked sedans,
+      harsh midday Mojave desert sunlight, slight lens flare, candid handheld cable reality TV
+      outdoor camera aesthetic, no people in frame.
+
+cast:
+  brick:
+    name: "Brick"
+    chyron_title: "OWNER • GOLD & ALUMINUM PAWN"
+    role: "Skeptical bald pawn shop boss who lowballs everything and always has a buddy who's an expert"
+    voice: >-
+      raspy, gravelly middle-aged Las Vegas male voice with a dry amused chuckle and blunt street-smart cadence
+    appearance: >-
+      Stocky bald white man in his early 50s with sharp squinting eyes, subtle stubble, wearing a
+      crisp black short-sleeve button-down polo shirt with a small gold embroidered shop crest on
+      the chest and a chunky silver wristwatch.
+    portrait_prompt: >-
+      Medium close-up broadcast reality TV portrait of a stocky bald white man in his early 50s with
+      skeptical squinting eyes, subtle stubble, wearing a black short-sleeve button-down polo shirt
+      with a small gold shop crest and chunky silver wristwatch, standing behind a glass pawn shop
+      counter with vintage memorabilia blurred behind him, harsh fluorescent reality TV lighting.
+
+  chumbo:
+    name: "Chumbo"
+    chyron_title: "FLOOR ASSOCIATE • CERTIFIED VIBES"
+    role: "Lovable goofy sidekick who misunderstands basic history, wanders in with snacks, or wants to test the item recklessly"
+    voice: >-
+      cheerful, slightly dopey, slow-paced friendly male baritone with earnest goofy enthusiasm
+    appearance: >-
+      Burly heavyset man in his early 30s with a scruffy goatee, messy dark hair tucked under a
+      backwards black baseball cap, wearing an oversized black graphic t-shirt and silver chain,
+      warm goofy grin.
+    portrait_prompt: >-
+      Medium close-up broadcast reality TV portrait of a burly heavyset friendly man in his early 30s
+      with a scruffy goatee, backwards black baseball cap, oversized black t-shirt, earnest goofy
+      grin, inside a cluttered Las Vegas pawn shop, candid 2010s reality TV fluorescent lighting.
+
+  pops:
+    name: "Pops"
+    chyron_title: "THE OLD MAN • FOUNDER"
+    role: "Grumpy curmudgeonly founder who hates spending money and thinks every item is worthless junk"
+    voice: >-
+      slow, gravelly, deadpan elderly grumpy male voice, dry and unimpressed, raspy desert drawl
+    appearance: >-
+      Weathered elderly man in his early 70s with slicked-back silver-white hair, heavy furrowed brow,
+      stern deadpan scowl, wearing a dark navy collared mechanic shirt over a white undershirt and
+      tinted aviator eyeglasses.
+    portrait_prompt: >-
+      Medium close-up broadcast reality TV portrait of a weathered elderly man in his early 70s with
+      slicked-back silver-white hair, stern deadpan scowl, tinted aviator eyeglasses, wearing a dark
+      navy collared shirt, sitting behind a cluttered pawn shop desk, harsh fluorescent reality TV lighting.
+
+expert_archetypes:
+  - "hyper-serious museum curator wearing white cotton archival gloves and a tweed vest"
+  - "eccentric desert historian in a bolo tie, round tortoiseshell glasses, and tan safari jacket"
+  - "overcaffeinated vintage electronics restoration specialist with a jeweler's loupe clipped to his glasses"
+  - "deadpan antique appraiser in suspenders and a bow tie carrying a tiny brass magnifying glass"
+  - "retired carnival and roadside-oddities authenticator in a faded denim jacket and thick handlebar mustache"
+
+seed_premises:
+  - item: "1994 Translucent Purple Tamagotchi Allegedly Dropped by a Minor-League Umpire"
+    asking_price: 45000
+    customer_name: "Gary"
+    customer_occupation: "Part-Time Cloud Photographer"
+    expert_specialty: "Unverified 1990s Sporting-Official Pocket Electronics"
+  - item: "Jar of Certified 1997 Las Vegas Convention Center Air (Unopened)"
+    asking_price: 28000
+    customer_name: "Brenda"
+    customer_occupation: "Estate Sale Influencer"
+    expert_specialty: "Archival Municipal Atmospheres & Vintage Jars"
+  - item: "Haunted 2002 George Foreman Grill That Only Leaves One Diagonal Char Mark"
+    asking_price: 60000
+    customer_name: "Toby"
+    customer_occupation: "Amateur Paranormal Sous-Chef"
+    expert_specialty: "Possessed Early-2000s Countertop Appliances"
+  - item: "Half-Used 1986 Blockbuster Membership Card Signed by Some Guy Named Dave"
+    asking_price: 15000
+    customer_name: "Kev"
+    customer_occupation: "Garage Optimist"
+    expert_specialty: "Late-Twentieth-Century Laminated Rental Ephemera"
+  - item: "Prototype Left-Handed Rotary Toaster from an Unbuilt 1974 World's Fair Pavilion"
+    asking_price: 95000
+    customer_name: "Marlene"
+    customer_occupation: "Retired Motel Concierge"
+    expert_specialty: "Speculative Mid-Century Breakfast Engineering"
+  - item: "Gold-Plated Bowling Shoe Allegedly Worn During a 1989 Reno Parking Dispute"
+    asking_price: 32000
+    customer_name: "Daryl"
+    customer_occupation: "Self-Taught Trophy Broker"
+    expert_specialty: "Northern Nevada Footwear & Minor Municipal Altercations"

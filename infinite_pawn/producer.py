@@ -1,0 +1,164 @@
+"""Continuous 24/7 producer loop that writes scripts and renders episodes while respecting Spark GPU modes."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from .backends import create_backend
+from .compositor import EpisodeCompositor
+from .config import Settings
+from .db import Store
+from .models import EpisodeScript
+from .renderer import EpisodeRenderer
+from .spark_mode import SparkModeClient
+from .writer import EpisodeWriter
+
+
+log = logging.getLogger(__name__)
+
+
+class EndlessProducer:
+    """Orchestrates endless Pawn Stars generation with graceful Spark GPU mode cooperation."""
+
+    def __init__(self, settings: Settings, bible: dict[str, Any], store: Store):
+        self.settings = settings
+        self.bible = bible
+        self.store = store
+        self.writer = EpisodeWriter(settings, bible)
+        self.backend = create_backend(settings)
+        self.renderer = EpisodeRenderer(settings, bible, self.backend)
+        self.compositor = EpisodeCompositor(settings, bible)
+        self.spark_mode = SparkModeClient(settings.spark_mode_url)
+
+    def write_batch(self, count: int = 3, *, allow_fallback: bool = True) -> list[EpisodeScript]:
+        """Write `count` new episodes, prioritizing any pending viewer item submissions first."""
+        if self.spark_mode.configured and self.settings.spark_auto_switch:
+            log.info("Switching Spark to LLM mode (%s) for script batching", self.settings.spark_llm_mode)
+            self.spark_mode.switch_to(self.settings.spark_llm_mode)
+
+        written: list[EpisodeScript] = []
+        for _ in range(count):
+            recent = self.store.recent_item_names(limit=40)
+            ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
+            sub = self.store.next_pending_submission()
+            if sub:
+                log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
+                script = self.writer.write_episode(
+                    recent_items=recent,
+                    ledger_items=ledger,
+                    requested_item=sub.item_name,
+                    requested_price=sub.asking_price,
+                    submitted_by=sub.submitted_by,
+                    notes=sub.notes,
+                    allow_fallback=allow_fallback,
+                )
+                self.store.save_script(script)
+                self.store.mark_submission_scripted(sub.id, script.episode_id)
+            else:
+                script = self.writer.write_episode(
+                    recent_items=recent,
+                    ledger_items=ledger,
+                    allow_fallback=allow_fallback,
+                )
+                self.store.save_script(script)
+            log.info("Scripted [%s]: %s (ask $%s -> offer $%s, closed=%s)", script.episode_id, script.item_name, f"{script.asking_price:,}", f"{script.final_offer:,}", script.deal_closed)
+            written.append(script)
+        return written
+
+    def render_episode(self, episode_id: str, *, skip_existing: bool = True) -> tuple[str, float]:
+        """Render and compose one scripted episode into a broadcast MP4."""
+        rec = self.store.get_episode(episode_id)
+        if not rec:
+            raise ValueError(f"Episode not found: {episode_id}")
+        script = EpisodeScript.from_dict(json.loads(rec.script_json))
+
+        if self.spark_mode.configured:
+            if self.settings.spark_auto_switch:
+                log.info("Switching Spark to video mode (%s)", self.settings.spark_video_mode)
+                self.spark_mode.switch_to(self.settings.spark_video_mode)
+            elif not self.spark_mode.is_ready(self.settings.spark_video_mode):
+                raise RuntimeError(
+                    f"Spark is currently in mode '{self.spark_mode.current_mode()}', "
+                    f"not '{self.settings.spark_video_mode}' (set PAWN_SPARK_AUTO_SWITCH=true to switch automatically)"
+                )
+
+        self.store.set_episode_status(episode_id, "rendering")
+        try:
+            ep_dir, clips = self.renderer.render_episode_assets(script, skip_existing=skip_existing)
+            final_mp4, thumb_jpg, dur = self.compositor.compose_episode(script, ep_dir, clips)
+            self.store.set_episode_status(
+                episode_id,
+                "ready",
+                video_path=str(final_mp4),
+                thumbnail_path=str(thumb_jpg),
+                duration_sec=dur,
+            )
+            return str(final_mp4), dur
+        except Exception as exc:
+            log.exception("Failed rendering %s", episode_id)
+            self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
+            raise
+
+    def run_forever(
+        self,
+        *,
+        script_buffer: int = 5,
+        idle_sleep_sec: float = 20.0,
+        max_episodes: int = 0,
+    ) -> None:
+        """Continuously top up scripts and render episodes indefinitely (or up to max_episodes)."""
+        rendered_count = 0
+        log.info(
+            "Starting Infinite Pawn endless producer (backend=%s, auto_switch=%s, buffer=%d)",
+            self.settings.video_backend,
+            self.settings.spark_auto_switch,
+            script_buffer,
+        )
+        while max_episodes == 0 or rendered_count < max_episodes:
+            counts = self.store.count_by_status()
+            queued_scripts = counts.get("scripted", 0) + counts.get("rendering", 0)
+            has_submission = self.store.next_pending_submission() is not None
+
+            # Top up scripts when queue is low or a viewer submitted a fresh item
+            if queued_scripts < 2 or has_submission:
+                can_llm = (
+                    not self.spark_mode.configured
+                    or self.settings.spark_auto_switch
+                    or self.spark_mode.is_ready(self.settings.spark_llm_mode)
+                )
+                if can_llm:
+                    needed = max(1, script_buffer - queued_scripts)
+                    try:
+                        self.write_batch(count=needed, allow_fallback=not self.spark_mode.configured)
+                    except Exception:
+                        log.exception("Error while writing script batch")
+                elif queued_scripts == 0:
+                    log.info("No scripted episodes and Spark not in LLM mode; seeding one fallback script")
+                    self.write_batch(count=1, allow_fallback=True)
+
+            # Render next queued episode when GPU video mode is available
+            nxt = self.store.next_unrendered_episode()
+            if nxt is None:
+                time.sleep(idle_sleep_sec)
+                continue
+
+            if self.spark_mode.configured and not self.settings.spark_auto_switch:
+                if not self.spark_mode.is_ready(self.settings.spark_video_mode):
+                    log.info(
+                        "Paused rendering [%s]: Spark is in '%s' mode (waiting for '%s'). Existing catalog keeps looping!",
+                        nxt.episode_id,
+                        self.spark_mode.current_mode(),
+                        self.settings.spark_video_mode,
+                    )
+                    time.sleep(idle_sleep_sec)
+                    continue
+
+            try:
+                self.render_episode(nxt.episode_id, skip_existing=True)
+                rendered_count += 1
+            except Exception:
+                log.exception("Episode render failed; backing off %.0fs", idle_sleep_sec)
+                time.sleep(idle_sleep_sec)

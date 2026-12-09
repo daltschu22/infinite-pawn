@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>INFINITE PAWN — 24/7 AI Pawn Shop TV</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="ch-badge">CH 42</span>
+      <div>
+        <h1>INFINITE PAWN</h1>
+        <p class="tagline">GOLD &amp; ALUMINUM PAWN • LAS VEGAS, NV • 24/7 GENERATIVE REALITY TV</p>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span id="pill-live" class="pill pill-live">● STANDING BY</span>
+      <span id="pill-spark" class="pill">SPARK: —</span>
+      <a class="pill pill-link" href="/playlist.m3u" target="_blank">M3U</a>
+      <a class="pill pill-link" href="/stream.ts" target="_blank">LIVE TS</a>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="tv-stage">
+      <div class="tv-frame">
+        <video id="tv-player" playsinline autoplay muted controls></video>
+        <div id="tv-empty" class="tv-empty hidden">
+          <div class="empty-inner">
+            <h2>NO DEALS ON TAPE YET</h2>
+            <p>Brick is opening the register. Queue a script or start the producer to begin broadcasting.</p>
+            <code class="cmd-hint">infinite-pawn produce</code>
+          </div>
+        </div>
+        <button id="unmute-btn" class="unmute-overlay hidden" type="button">🔊 CLICK FOR SOUND</button>
+      </div>
+
+      <div class="broadcast-bar">
+        <div class="now-meta">
+          <span id="mode-tag" class="tag-gold">LIVE BROADCAST</span>
+          <h2 id="now-title">Waiting for signal…</h2>
+          <p id="now-sub">Tune in for nonstop questionable appraisals.</p>
+        </div>
+        <div class="broadcast-actions">
+          <button id="back-live-btn" class="btn btn-gold hidden" type="button">↺ RETURN TO LIVE</button>
+          <span id="up-next-box" class="up-next">UP NEXT: —</span>
+        </div>
+      </div>
+
+      <div class="ticker">
+        <span class="ticker-label">SHOP TICKER</span>
+        <div class="ticker-track" id="ticker-text">
+          You never know what's gonna walk through that door • Powered by DGX Spark • Submit your own cursed junk below
+        </div>
+      </div>
+
+      <section class="panel archive-panel">
+        <div class="panel-head">
+          <h3>RECENT DEALS ARCHIVE</h3>
+          <span id="archive-count" class="muted">0 episodes</span>
+        </div>
+        <div id="episode-grid" class="episode-grid"></div>
+      </section>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel submit-panel">
+        <div class="panel-head">
+          <h3>BRING YOUR OWN JUNK</h3>
+          <span class="tag-gold">PRIORITY QUEUE</span>
+        </div>
+        <p class="muted small">Pitch an absurd item straight to Brick's counter. It jumps to the front of the Spark render queue.</p>
+        <form id="submit-form">
+          <label>
+            Item Name
+            <input name="item_name" required maxlength="120" placeholder="e.g. 1996 Haunted Furby Owned by a Vegas Magician" />
+          </label>
+          <div class="row-2">
+            <label>
+              Asking Price ($)
+              <input name="asking_price" type="number" min="1" max="100000000" value="35000" required />
+            </label>
+            <label>
+              Your Name
+              <input name="submitted_by" maxlength="48" placeholder="Gary" />
+            </label>
+          </div>
+          <label>
+            Ridiculous Backstory (optional)
+            <textarea name="notes" rows="2" maxlength="300" placeholder="Found in a storage locker behind a Circus Circus buffet..."></textarea>
+          </label>
+          <button class="btn btn-gold full" type="submit">WALK INTO THE SHOP</button>
+          <div id="submit-feedback" class="feedback"></div>
+        </form>
+      </section>
+
+      <section class="panel ledger-panel">
+        <div class="panel-head">
+          <h3>SHOP LEDGER</h3>
+          <span class="muted small">CASH OUTLAY</span>
+        </div>
+        <div class="ledger-stats">
+          <div class="stat">
+            <span class="stat-label">CASH SPENT</span>
+            <strong id="stat-spent">$0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">AVG LOWBALL</span>
+            <strong id="stat-discount">0%</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">DEALS / WALKS</span>
+            <strong id="stat-deals">0 / 0</strong>
+          </div>
+        </div>
+        <h4 class="subhead">CURSED SHELF INVENTORY</h4>
+        <ul id="inventory-list" class="inventory-list"></ul>
+      </section>
+
+      <section class="panel queue-panel">
+        <div class="panel-head">
+          <h3>PRODUCTION QUEUE</h3>
+          <span id="queue-counts" class="muted small">—</span>
+        </div>
+        <ul id="queue-list" class="queue-list"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
