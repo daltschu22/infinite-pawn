@@ -99,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
     p_shoot = sub.add_parser("shootout", help="Reproducible side-by-side benchmark of InfiniteTalk Single/Multi and LTX-2.5 A2V via ComfyUI.")
     p_shoot.add_argument("--speaker", default="chumlee", help="Primary speaker (chumlee or rick).")
     p_shoot.add_argument("--audio", required=True, help="Path to synthesized Drama 3 WAV for primary speaker.")
+    p_shoot.add_argument("--line", default="", help="Exact spoken dialogue (improves LTX-2.5 speaker lip-sync).")
     p_shoot.add_argument("--image", default="", help="Optional override portrait image path.")
     p_shoot.add_argument("--audio2", default="", help="Optional second WAV for InfiniteTalk Multi two-person counter haggle.")
     p_shoot.add_argument("--models", default="ltx25,infinitetalk", help="Comma-separated engines to benchmark: ltx25,infinitetalk,infinitetalk_multi")
@@ -310,10 +311,17 @@ def main(argv: list[str] | None = None) -> int:
         out_dir = (Path(args.out_dir) if args.out_dir else (settings.data_dir / "shootout")).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         aud_dur = probe_duration(audio1)
+        speaker_desc = {
+            "rick": "The bald man in the black polo shirt standing behind the glass pawn counter on the left",
+            "chumlee": "The heavyset man with long dark hair and a beard wearing a black shirt",
+            "corey": "The tattooed man in the black pawn shop shirt standing behind the counter",
+            "old_man": "The older silver-haired man sitting inside the shop",
+        }.get(alias, "The person in the foreground")
+        line_clause = f' saying: "{args.line.strip()}"' if args.line.strip() else ""
         prompt = (
             "Candid 2010s cable reality TV broadcast footage inside a Las Vegas pawn shop, warm wood shelves and "
-            "glass display counters softly out of focus behind. Natural expressive facial movement, realistic lip sync "
-            "matching every spoken word, natural eye blinks, subtle handheld broadcast camera motion."
+            f"glass display counters softly out of focus behind. {speaker_desc} speaks clearly and naturally{line_clause} "
+            "with accurate lip movement matching every spoken syllable, subtle nods, natural eye blinks, and light handheld broadcast camera motion."
         )
         summary: dict[str, Any] = {}
         wanted = [m.strip().lower() for m in args.models.split(",") if m.strip()]
@@ -343,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
                         width=832,
                         height=480,
                         max_frames=max_f,
-                        steps=6,
+                        steps=4,
                         seed=42,
                     )
                 elif engine == "infinitetalk_multi":

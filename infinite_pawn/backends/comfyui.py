@@ -159,7 +159,7 @@ class ComfyUIBackend(MediaBackend):
         width: int = 832,
         height: int = 480,
         max_frames: int = 240,
-        steps: int = 6,
+        steps: int = 4,
         seed: int = 42,
     ) -> Path:
         """Render audio-driven lip-sync video via Wan2.1-I2V-14B + InfiniteTalk (Single or Multi) + LightX2V."""
@@ -195,7 +195,7 @@ class ComfyUIBackend(MediaBackend):
                     "base_precision": "bf16",
                     "quantization": "disabled",
                     "load_device": "main_device",
-                    "attention_mode": "sdpa",
+                    "attention_mode": "sageattn",
                     "lora": ["2", 0],
                     "multitalk_model": ["1", 0],
                 },
@@ -294,7 +294,7 @@ class ComfyUIBackend(MediaBackend):
                 "class_type": "VHS_VideoCombine",
                 "inputs": {
                     "images": ["15", 0],
-                    "audio": ["12", 1],
+                    "audio": ["12", 1] if is_multi else ["11", 0],
                     "frame_rate": 25.0,
                     "loop_count": 0,
                     "filename_prefix": f"ipawn/inftalk_{uuid.uuid4().hex[:8]}",
