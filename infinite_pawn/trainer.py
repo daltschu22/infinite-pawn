@@ -10,6 +10,7 @@ import subprocess
 
 from .config import Settings
 from .dataset import _write_musubi_files
+from .spark_mode import SparkModeClient
 
 
 log = logging.getLogger(__name__)
@@ -73,11 +74,16 @@ def sync_and_train_lora(
         for fname in ("dataset.json", "metadata.jsonl", "videos.jsonl", "dataset.toml"):
             (target / fname).write_text((staged_dir / fname).read_text(encoding="utf-8"), encoding="utf-8")
 
+    if settings.spark_mode_url and settings.spark_auto_switch:
+        log.info("Switching Spark to idle mode before musubi-tuner LoRA training for full GPU memory headroom")
+        SparkModeClient(settings.spark_mode_url).switch_to("idle")
+
     resume_flag = "--resume" if resume else ""
     train_cmd = (
         "set -euo pipefail\n"
         f"set -a; source {shlex.quote(settings.spark_studio_env)}; set +a\n"
         f"cd {shlex.quote(settings.spark_studio_app)}\n"
+        "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
         f"{shlex.quote(settings.spark_studio_python)} spark/train_lora.py "
         f"--home {shlex.quote(studio_home)} "
         f"--dataset {shlex.quote(remote_dataset_dir)} "
