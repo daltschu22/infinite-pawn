@@ -38,6 +38,46 @@ if [ -f "$HOME/spark-comfyui/comfyui-nodes.list" ] && ! grep -q "ComfyUI-WanVide
   echo "https://github.com/kijai/ComfyUI-WanVideoWrapper.git" >> "$HOME/spark-comfyui/comfyui-nodes.list"
 fi
 
+# Compatibility patch for transformers >= 5.x where Wav2Vec2Encoder.forward() no longer populates hidden_states directly
+python3 - "$NODES/ComfyUI-WanVideoWrapper/multitalk/wav2vec2.py" <<'__PY_PATCH__'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+marker = "# [infinite-pawn] transformers 5.x hidden_states capture"
+if marker not in src and "encoder_outputs = self.encoder(" in src:
+    old = """        encoder_outputs = self.encoder(
+            hidden_states,
+            attention_mask=attention_mask,
+            output_attentions=output_attentions,
+            output_hidden_states=output_hidden_states,
+            return_dict=return_dict,
+        )"""
+    new = """        """ + marker + """
+        captured_hidden = [hidden_states] if output_hidden_states else None
+        hooks = []
+        if output_hidden_states:
+            def _hook(_mod, _inp, out):
+                captured_hidden.append(out[0] if isinstance(out, tuple) else out)
+            for _layer in self.encoder.layers:
+                hooks.append(_layer.register_forward_hook(_hook))
+        try:
+            encoder_outputs = self.encoder(
+                hidden_states,
+                attention_mask=attention_mask,
+                output_attentions=output_attentions,
+                output_hidden_states=output_hidden_states,
+                return_dict=return_dict,
+            )
+        finally:
+            for _h in hooks:
+                _h.remove()
+        if output_hidden_states and getattr(encoder_outputs, "hidden_states", None) is None:
+            encoder_outputs.hidden_states = tuple(captured_hidden)"""
+    if old in src:
+        p.write_text(src.replace(old, new, 1), encoding="utf-8")
+        print("Patched wav2vec2.py for transformers 5.x hidden_states compatibility")
+__PY_PATCH__
+
 echo "==> Downloading Wan2.1 I2V 14B 480p (bf16), CLIP Vision H, UMT5, and Wan 2.1 VAE..."
 hf download Comfy-Org/Wan_2.1_ComfyUI_repackaged \
   split_files/diffusion_models/wan2.1_i2v_480p_14B_bf16.safetensors \
