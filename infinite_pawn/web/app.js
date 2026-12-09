@@ -1,8 +1,6 @@
 const player = document.getElementById("tv-player");
 const emptyState = document.getElementById("tv-empty");
-const unmuteBtn = document.getElementById("unmute-btn");
 const pillLive = document.getElementById("pill-live");
-const pillSpark = document.getElementById("pill-spark");
 const modeTag = document.getElementById("mode-tag");
 const verdictPill = document.getElementById("verdict-pill");
 const submitterPill = document.getElementById("submitter-pill");
@@ -11,29 +9,25 @@ const nowSub = document.getElementById("now-sub");
 const upNextBox = document.getElementById("up-next-box");
 const backLiveBtn = document.getElementById("back-live-btn");
 const shareBtn = document.getElementById("share-btn");
+const shareLabel = document.getElementById("share-label");
 const scriptToggleBtn = document.getElementById("script-toggle-btn");
 const scriptCloseBtn = document.getElementById("script-close-btn");
 const scriptDrawer = document.getElementById("script-drawer");
 const triviaBox = document.getElementById("trivia-box");
 const transcriptList = document.getElementById("transcript-list");
 const dealStrip = document.getElementById("deal-strip");
+const voteRow = document.getElementById("vote-row");
 const stripAsk = document.getElementById("strip-ask");
 const stripAppraised = document.getElementById("strip-appraised");
 const stripOffer = document.getElementById("strip-offer");
-const tickerText = document.getElementById("ticker-text");
 const episodeGrid = document.getElementById("episode-grid");
 const archiveCount = document.getElementById("archive-count");
 const statSpent = document.getElementById("stat-spent");
 const statDiscount = document.getElementById("stat-discount");
 const statDeals = document.getElementById("stat-deals");
 const inventoryList = document.getElementById("inventory-list");
-const queueList = document.getElementById("queue-list");
-const queueCounts = document.getElementById("queue-counts");
 const submitForm = document.getElementById("submit-form");
 const submitFeedback = document.getElementById("submit-feedback");
-const inputItem = document.getElementById("input-item");
-const inputPrice = document.getElementById("input-price");
-const inputNotes = document.getElementById("input-notes");
 
 let liveMode = true;
 let currentEpisodeId = null;
@@ -55,7 +49,10 @@ function setLiveBadge(text, on) {
   pillLive.replaceChildren();
   const dot = document.createElement("span");
   dot.className = "live-dot";
-  pillLive.append(dot, document.createTextNode(text));
+  const label = document.createElement("span");
+  label.className = "status-label";
+  label.textContent = text;
+  pillLive.append(dot, label);
   pillLive.classList.toggle("on", Boolean(on));
 }
 
@@ -81,7 +78,7 @@ async function loadEpisodeTranscript(epId) {
     triviaBox.replaceChildren();
     if (facts.length) {
       const label = document.createElement("strong");
-      label.textContent = "HISTORY TRIVIA CARD";
+      label.textContent = "Historical notes";
       const ul = document.createElement("ul");
       for (const f of facts) {
         const li = document.createElement("li");
@@ -99,7 +96,7 @@ async function loadEpisodeTranscript(epId) {
       const li = document.createElement("li");
       const sp = document.createElement("span");
       sp.className = "transcript-speaker";
-      sp.textContent = `${shot.speaker_display || shot.speaker || "SPEAKER"}:`;
+      sp.textContent = `${shot.speaker_display || shot.speaker || "Speaker"}:`;
       li.append(sp, document.createTextNode(shot.dialogue || ""));
       transcriptList.appendChild(li);
     }
@@ -126,14 +123,14 @@ function loadEpisodeIntoPlayer(ep, seekSec = 0) {
     }
   }
 
-  const verdict = ep.deal_closed ? `CASH PAID ${fmtMoney(ep.final_offer)}` : "WALKED OUT • NO DEAL";
+  const verdict = ep.deal_closed ? `Sold for ${fmtMoney(ep.final_offer)}` : "Walked out";
   nowTitle.textContent = ep.title || "";
-  nowSub.textContent = `${ep.item_name || ""} • Asking ${fmtMoney(ep.asking_price)} → ${verdict}`;
+  nowSub.textContent = `${ep.item_name || ""} · ${verdict}`;
 
-  verdictPill.textContent = ep.deal_closed ? "DEAL CLOSED" : "NO DEAL";
-  verdictPill.className = `verdict-pill ${ep.deal_closed ? "deal" : "walk"}`;
+  verdictPill.textContent = ep.deal_closed ? "Deal closed" : "No deal";
+  verdictPill.className = `meta-badge ${ep.deal_closed ? "deal" : "walk"}`;
   if (ep.submitted_by) {
-    submitterPill.textContent = `PITCHED BY ${ep.submitted_by.toUpperCase()}`;
+    submitterPill.textContent = `Pitched by ${ep.submitted_by}`;
     submitterPill.classList.remove("hidden");
   } else {
     submitterPill.classList.add("hidden");
@@ -141,13 +138,13 @@ function loadEpisodeIntoPlayer(ep, seekSec = 0) {
 
   stripAsk.textContent = fmtMoney(ep.asking_price);
   stripAppraised.textContent = ep.appraised_value ? fmtMoney(ep.appraised_value) : "—";
-  stripOffer.textContent = ep.final_offer ? fmtMoney(ep.final_offer) : "PASS";
+  stripOffer.textContent = ep.final_offer ? fmtMoney(ep.final_offer) : "Pass";
   updateVoteCounts(ep.votes);
   dealStrip.classList.remove("hidden");
+  voteRow.classList.remove("hidden");
   shareBtn.classList.remove("hidden");
   scriptToggleBtn.classList.remove("hidden");
 
-  if (player.muted) unmuteBtn.classList.remove("hidden");
   for (const card of episodeGrid.querySelectorAll(".ep-card")) {
     card.classList.toggle("active", card.dataset.id === currentEpisodeId);
   }
@@ -159,49 +156,19 @@ async function refreshChannel(forceSync = false) {
 
   if (!data.live || !data.now_playing) {
     emptyState.classList.remove("hidden");
-    setLiveBadge("STANDING BY", false);
-    upNextBox.textContent = "UP NEXT: Rendering pilot…";
+    setLiveBadge("Standing by", false);
+    upNextBox.textContent = "";
   } else {
-    setLiveBadge(`ON AIR (${data.playlist_count} DEALS)`, true);
+    setLiveBadge(`On air · ${data.playlist_count} deals`, true);
     lastUpNext = data.up_next || null;
     if (data.up_next) {
-      upNextBox.textContent = `UP NEXT: ${data.up_next.title}`;
+      upNextBox.textContent = `Up next: ${data.up_next.title}`;
     }
     if (liveMode && (forceSync || !currentEpisodeId)) {
-      modeTag.textContent = "LIVE BROADCAST";
+      modeTag.textContent = "Live";
+      modeTag.className = "meta-badge live-tag";
       backLiveBtn.classList.add("hidden");
       loadEpisodeIntoPlayer(data.now_playing, data.offset_sec || 0);
-    }
-  }
-
-  // Optional production queue sidebar (hidden in clean viewer-only TV layout)
-  if (queueList) {
-    queueList.replaceChildren();
-    for (const r of data.now_rendering || []) {
-      const li = document.createElement("li");
-      const strong = document.createElement("strong");
-      strong.textContent = "🎬 RENDERING: ";
-      li.append(strong, document.createTextNode(r.item_name || ""));
-      queueList.appendChild(li);
-    }
-    for (const q of data.queued_scripts || []) {
-      const li = document.createElement("li");
-      const strong = document.createElement("strong");
-      strong.textContent = "📝 QUEUED: ";
-      li.append(strong, document.createTextNode(`${q.item_name || ""} — ${fmtMoney(q.asking_price)}`));
-      if (q.submitted_by) {
-        const span = document.createElement("span");
-        span.className = "muted";
-        span.textContent = ` (by ${q.submitted_by})`;
-        li.appendChild(span);
-      }
-      queueList.appendChild(li);
-    }
-    if (!queueList.childElementCount) {
-      const li = document.createElement("li");
-      li.className = "muted";
-      li.textContent = "Queue idle — endless loop running.";
-      queueList.appendChild(li);
     }
   }
 }
@@ -213,9 +180,6 @@ async function refreshMeta() {
   ]);
   const ledger = await ledgerRes.json();
   const epsData = await epsRes.json();
-
-  if (pillSpark) pillSpark.textContent = "";
-  if (queueCounts) queueCounts.textContent = "";
 
   statSpent.textContent = fmtMoney(ledger.total_cash_spent);
   statDiscount.textContent = `${ledger.average_discount_pct || 0}%`;
@@ -237,19 +201,19 @@ async function refreshMeta() {
 
       const ask = document.createElement("div");
       ask.className = "inv-ask";
-      ask.textContent = `Asked ${fmtMoney(item.asking_price)} • Appraised ${fmtMoney(item.appraised_value)}`;
+      ask.textContent = `Asked ${fmtMoney(item.asking_price)} · Appraised ${fmtMoney(item.appraised_value)}`;
       li.append(row, ask);
       inventoryList.appendChild(li);
     }
   } else {
     const li = document.createElement("li");
-    li.className = "muted";
+    li.className = "muted-label";
     li.textContent = "No items purchased yet.";
     inventoryList.appendChild(li);
   }
 
   const readyEps = epsData.episodes || [];
-  archiveCount.textContent = `${readyEps.length} episodes`;
+  archiveCount.textContent = `${readyEps.length} ${readyEps.length === 1 ? "episode" : "episodes"}`;
   episodeGrid.replaceChildren();
   if (readyEps.length) {
     for (const ep of readyEps) {
@@ -281,28 +245,24 @@ async function refreshMeta() {
       askSpan.textContent = `Ask ${fmtMoney(ep.asking_price)}`;
       const badge = document.createElement("span");
       badge.className = ep.deal_closed ? "badge-deal" : "badge-walk";
-      badge.textContent = ep.deal_closed ? `PAID ${fmtMoney(ep.final_offer)}` : "NO DEAL";
+      badge.textContent = ep.deal_closed ? `Paid ${fmtMoney(ep.final_offer)}` : "No deal";
       meta.append(askSpan, badge);
 
       body.append(titleDiv, meta);
       card.append(thumbWrap, body);
       card.addEventListener("click", () => {
         liveMode = false;
-        modeTag.textContent = "ON-DEMAND REPLAY";
+        modeTag.textContent = "Replay";
+        modeTag.className = "meta-badge";
         backLiveBtn.classList.remove("hidden");
         loadEpisodeIntoPlayer(ep, 0);
         history.replaceState(null, "", `?ep=${encodeURIComponent(ep.episode_id)}`);
       });
       episodeGrid.appendChild(card);
     }
-
-    tickerText.textContent = readyEps
-      .slice(0, 8)
-      .map(e => `${(e.item_name || "").toUpperCase()} (ASK ${fmtMoney(e.asking_price)} → ${e.deal_closed ? "SOLD " + fmtMoney(e.final_offer) : "WALKED"})`)
-      .join("   ★   ");
   } else {
     const p = document.createElement("p");
-    p.className = "muted small";
+    p.className = "muted-label";
     p.textContent = "Finished episodes will appear here automatically.";
     episodeGrid.appendChild(p);
   }
@@ -318,7 +278,8 @@ async function checkDeepLink() {
     if (!data.video_url) return false;
     const sc = data.script || {};
     liveMode = false;
-    modeTag.textContent = "SHARED DEAL REPLAY";
+    modeTag.textContent = "Replay";
+    modeTag.className = "meta-badge";
     backLiveBtn.classList.remove("hidden");
     loadEpisodeIntoPlayer(
       {
@@ -345,7 +306,6 @@ player.addEventListener("ended", () => {
   if (liveMode) {
     const endedId = currentEpisodeId;
     currentEpisodeId = null;
-    // If server clock is a fraction of a second behind local playback end, advance cleanly to up_next
     if (lastUpNext && lastUpNext.episode_id && lastUpNext.episode_id !== endedId) {
       loadEpisodeIntoPlayer(lastUpNext, 0);
       setTimeout(() => refreshChannel(false), 1500);
@@ -358,24 +318,16 @@ player.addEventListener("ended", () => {
   }
 });
 
-// Quick TV keyboard controls (ignore while typing in inputs/textareas)
 document.addEventListener("keydown", (ev) => {
   const tag = (ev.target && ev.target.tagName) || "";
   if (tag === "INPUT" || tag === "TEXTAREA") return;
   if (ev.key === "m" || ev.key === "M") {
     player.muted = !player.muted;
-    unmuteBtn.classList.toggle("hidden", !player.muted);
   } else if (ev.key === " ") {
     ev.preventDefault();
     if (player.paused) player.play().catch(() => {});
     else player.pause();
   }
-});
-
-unmuteBtn.addEventListener("click", () => {
-  player.muted = false;
-  unmuteBtn.classList.add("hidden");
-  player.play().catch(() => {});
 });
 
 backLiveBtn.addEventListener("click", () => {
@@ -390,12 +342,12 @@ shareBtn.addEventListener("click", async () => {
   const url = `${window.location.origin}/?ep=${encodeURIComponent(currentEpisodeId)}`;
   try {
     await navigator.clipboard.writeText(url);
-    shareBtn.textContent = "✓ LINK COPIED";
+    if (shareLabel) shareLabel.textContent = "Copied";
     setTimeout(() => {
-      shareBtn.textContent = "🔗 SHARE DEAL";
+      if (shareLabel) shareLabel.textContent = "Share";
     }, 1800);
   } catch {
-    window.prompt("Copy direct link to this deal:", url);
+    window.prompt("Copy link:", url);
   }
 });
 
@@ -411,7 +363,7 @@ scriptCloseBtn.addEventListener("click", () => {
   scriptDrawer.classList.add("hidden");
 });
 
-for (const btn of document.querySelectorAll(".vote-btn")) {
+for (const btn of document.querySelectorAll(".vote-chip")) {
   btn.addEventListener("click", async () => {
     if (!currentEpisodeId) return;
     const kind = btn.dataset.vote;
@@ -431,30 +383,21 @@ for (const btn of document.querySelectorAll(".vote-btn")) {
   });
 }
 
-for (const chip of document.querySelectorAll(".chip")) {
-  chip.addEventListener("click", () => {
-    inputItem.value = chip.dataset.item || "";
-    inputPrice.value = chip.dataset.price || "15000";
-    inputNotes.value = chip.dataset.notes || "";
-    inputItem.focus();
-  });
-}
-
 submitForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = new FormData(submitForm);
   const itemName = String(fd.get("item_name") || "").trim();
   if (itemName.length < 3) {
-    submitFeedback.textContent = "Give your item a real name (at least 3 characters).";
+    submitFeedback.textContent = "Enter an item name (at least 3 characters).";
     return;
   }
   const payload = {
     item_name: itemName,
-    asking_price: Number(fd.get("asking_price") || 15000),
-    submitted_by: String(fd.get("submitted_by") || "").trim() || "Walk-In Viewer",
+    asking_price: Number(fd.get("asking_price") || 5000),
+    submitted_by: String(fd.get("submitted_by") || "").trim() || "Walk-In",
     notes: String(fd.get("notes") || "").trim(),
   };
-  submitFeedback.textContent = "Pitching to Brick…";
+  submitFeedback.textContent = "Submitting…";
   try {
     const res = await fetch("/api/submit", {
       method: "POST",
@@ -463,11 +406,11 @@ submitForm.addEventListener("submit", async (e) => {
     });
     if (!res.ok) throw new Error(await res.text());
     submitForm.reset();
-    submitFeedback.textContent = "Queued! You're next in line at the glass counter.";
+    submitFeedback.textContent = "Added to the counter queue.";
     refreshChannel(false);
     refreshMeta();
   } catch (err) {
-    submitFeedback.textContent = "Submission failed: " + err.message;
+    submitFeedback.textContent = "Could not submit: " + err.message;
   }
 });
 

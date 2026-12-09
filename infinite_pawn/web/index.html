@@ -3,178 +3,201 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BESTICANDOIS.COM — Infinite Pawn 24/7 AI TV</title>
-  <meta name="description" content="24/7 endless AI Pawn Stars deals from Gold &amp; Aluminum Pawn in Las Vegas. Watch live, submit your own item to the counter, and track the shop ledger." />
+  <title>besticandois.com — Infinite Pawn</title>
+  <meta name="description" content="24/7 broadcast from Gold &amp; Aluminum Pawn in Las Vegas." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0..1,0&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="ch-badge">
-        <span class="ch-num">CH 42</span>
-        <span class="ch-sub">LAS VEGAS</span>
+  <header class="app-bar">
+    <div class="app-bar-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <span class="material-symbols-rounded">live_tv</span>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">besticandois<span class="brand-tld">.com</span></span>
+          <span class="brand-sub">Gold &amp; Aluminum Pawn</span>
+        </span>
+      </a>
+      <div class="app-bar-status">
+        <span id="pill-live" class="status-chip">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span class="status-label">Standing by</span>
+        </span>
       </div>
-      <div>
-        <h1>BESTICANDOIS<span class="domain-tld">.COM</span></h1>
-        <p class="tagline">INFINITE PAWN • GOLD &amp; ALUMINUM PAWN • 24/7 ENDLESS AI REALITY TV</p>
-      </div>
-    </div>
-    <div class="status-pills">
-      <span id="pill-live" class="pill pill-live"><span class="live-dot"></span>STANDING BY</span>
     </div>
   </header>
 
-  <main class="layout">
-    <section class="tv-stage">
-      <div class="tv-bezel">
-        <div class="tv-frame">
-          <video id="tv-player" playsinline autoplay muted controls controlsList="nodownload noplaybackrate" disablePictureInPicture oncontextmenu="return false;"></video>
-          <div id="tv-empty" class="tv-empty hidden">
-            <div class="empty-inner">
-              <div class="empty-kicker">GOLD &amp; ALUMINUM PAWN • STANDBY</div>
-              <h2>OPENING THE REGISTER…</h2>
-              <p>No deals are on tape yet. Pitch an item on the right or launch the endless producer to go live.</p>
-              <code class="cmd-hint">infinite-pawn produce</code>
+  <main class="page">
+    <section class="primary-col">
+      <div class="player-shell">
+        <video
+          id="tv-player"
+          playsinline
+          autoplay
+          muted
+          controls
+          controlsList="nodownload noplaybackrate"
+          disablePictureInPicture
+          oncontextmenu="return false;"
+        ></video>
+        <div id="tv-empty" class="player-empty hidden">
+          <span class="material-symbols-rounded empty-icon" aria-hidden="true">tv_off</span>
+          <h2>Channel standing by</h2>
+          <p>Next deal starts shortly.</p>
+        </div>
+      </div>
+
+      <section class="watch-header">
+        <div class="watch-top">
+          <div class="watch-kicker">
+            <span id="mode-tag" class="meta-badge">Live</span>
+            <span id="verdict-pill" class="meta-badge hidden"></span>
+            <span id="submitter-pill" class="meta-badge hidden"></span>
+            <span id="up-next-box" class="up-next-inline"></span>
+          </div>
+          <h1 id="now-title" class="watch-title">Waiting for broadcast…</h1>
+          <p id="now-sub" class="watch-sub">Continuous deals from Gold &amp; Aluminum Pawn in Las Vegas.</p>
+        </div>
+
+        <div class="action-row">
+          <div id="deal-strip" class="price-metrics hidden">
+            <div class="metric">
+              <span class="metric-label">Asking</span>
+              <span id="strip-ask" class="metric-val">$0</span>
+            </div>
+            <span class="metric-sep" aria-hidden="true">/</span>
+            <div class="metric">
+              <span class="metric-label">Appraised</span>
+              <span id="strip-appraised" class="metric-val">—</span>
+            </div>
+            <span class="metric-sep" aria-hidden="true">/</span>
+            <div class="metric metric-accent">
+              <span class="metric-label">Offer</span>
+              <span id="strip-offer" class="metric-val">$0</span>
             </div>
           </div>
-          <button id="unmute-btn" class="unmute-overlay hidden" type="button">🔊 CLICK FOR SOUND</button>
-        </div>
-      </div>
 
-      <div class="broadcast-bar">
-        <div class="now-meta">
-          <div class="now-kicker-row">
-            <span id="mode-tag" class="tag-gold">LIVE BROADCAST</span>
-            <span id="verdict-pill" class="verdict-pill hidden">—</span>
-            <span id="submitter-pill" class="submitter-pill hidden"></span>
+          <div class="toolbar">
+            <button id="back-live-btn" class="m3-btn m3-btn-filled hidden" type="button">
+              <span class="material-symbols-rounded" aria-hidden="true">sensors</span>
+              <span>Live</span>
+            </button>
+            <button id="script-toggle-btn" class="m3-btn m3-btn-tonal hidden" type="button">
+              <span class="material-symbols-rounded" aria-hidden="true">description</span>
+              <span>Transcript</span>
+            </button>
+            <button id="share-btn" class="m3-btn m3-btn-tonal hidden" type="button">
+              <span class="material-symbols-rounded" aria-hidden="true">share</span>
+              <span id="share-label">Share</span>
+            </button>
           </div>
-          <h2 id="now-title">Waiting for signal…</h2>
-          <p id="now-sub">Tune in for nonstop history, appraisals, and ruthless Las Vegas lowballs.</p>
         </div>
-        <div class="broadcast-actions">
-          <button id="back-live-btn" class="btn btn-gold hidden" type="button">↺ RETURN TO LIVE</button>
-          <button id="share-btn" class="btn btn-ghost hidden" type="button">🔗 SHARE DEAL</button>
-          <button id="script-toggle-btn" class="btn btn-ghost hidden" type="button">📜 DEAL SCRIPT &amp; TRIVIA</button>
-          <span id="up-next-box" class="up-next">UP NEXT: —</span>
-        </div>
-      </div>
 
-      <div id="deal-strip" class="deal-strip hidden">
-        <div class="price-ladder">
-          <div class="price-cell">
-            <span class="price-label">ASKING</span>
-            <strong id="strip-ask">$0</strong>
-          </div>
-          <div class="price-arrow">→</div>
-          <div class="price-cell">
-            <span class="price-label">APPRAISED</span>
-            <strong id="strip-appraised">$0</strong>
-          </div>
-          <div class="price-arrow">→</div>
-          <div class="price-cell accent">
-            <span class="price-label">BEST I CAN DO</span>
-            <strong id="strip-offer">$0</strong>
-          </div>
+        <div id="vote-row" class="vote-row hidden" aria-label="Rate this deal">
+          <button class="vote-chip" data-vote="robbery" type="button">
+            <span class="material-symbols-rounded" aria-hidden="true">gavel</span>
+            <span>Lowball</span>
+            <span id="vote-robbery" class="vote-count">0</span>
+          </button>
+          <button class="vote-chip" data-vote="fair_deal" type="button">
+            <span class="material-symbols-rounded" aria-hidden="true">handshake</span>
+            <span>Fair deal</span>
+            <span id="vote-fair_deal" class="vote-count">0</span>
+          </button>
+          <button class="vote-chip" data-vote="call_buddy" type="button">
+            <span class="material-symbols-rounded" aria-hidden="true">call</span>
+            <span>Call a buddy</span>
+            <span id="vote-call_buddy" class="vote-count">0</span>
+          </button>
         </div>
-        <div class="vote-bar" aria-label="Rate this deal">
-          <button class="vote-btn" data-vote="robbery" type="button">🚨 ROBBERY <span id="vote-robbery">0</span></button>
-          <button class="vote-btn" data-vote="fair_deal" type="button">🤝 SOLID DEAL <span id="vote-fair_deal">0</span></button>
-          <button class="vote-btn" data-vote="call_buddy" type="button">📞 CALL A BUDDY <span id="vote-call_buddy">0</span></button>
-        </div>
-      </div>
+      </section>
 
-      <section id="script-drawer" class="panel script-drawer hidden">
-        <div class="panel-head">
-          <h3>HISTORY TRIVIA &amp; DEAL TRANSCRIPT</h3>
-          <button id="script-close-btn" class="btn btn-ghost small-btn" type="button">CLOSE</button>
+      <section id="script-drawer" class="m3-card transcript-card hidden">
+        <div class="card-head">
+          <h2>Deal transcript &amp; notes</h2>
+          <button id="script-close-btn" class="icon-btn" type="button" aria-label="Close transcript">
+            <span class="material-symbols-rounded" aria-hidden="true">close</span>
+          </button>
         </div>
-        <div id="trivia-box" class="trivia-box hidden"></div>
+        <div id="trivia-box" class="trivia-notes hidden"></div>
         <ol id="transcript-list" class="transcript-list"></ol>
       </section>
 
-      <div class="ticker" aria-label="Live shop ticker">
-        <span class="ticker-label">SHOP TICKER</span>
-        <div class="ticker-viewport">
-          <div class="ticker-track" id="ticker-text">
-            You never know what's gonna walk through that door • Powered by DGX Spark • Submit your own item to jump the queue
-          </div>
-        </div>
-      </div>
-
-      <section class="panel archive-panel">
-        <div class="panel-head">
-          <h3>RECENT DEALS ARCHIVE</h3>
-          <span id="archive-count" class="muted">0 episodes</span>
+      <section class="archive-section">
+        <div class="section-head">
+          <h2>Recent episodes</h2>
+          <span id="archive-count" class="muted-label">0 episodes</span>
         </div>
         <div id="episode-grid" class="episode-grid"></div>
       </section>
     </section>
 
-    <aside class="sidebar">
-      <section class="panel submit-panel">
-        <div class="panel-head">
-          <h3>BRING YOUR OWN ITEM</h3>
-          <span class="tag-gold">PRIORITY QUEUE</span>
+    <aside class="rail">
+      <section class="m3-card">
+        <div class="card-head">
+          <h2>Shop ledger</h2>
+          <span class="muted-label">Register</span>
         </div>
-        <p class="muted small">Walk straight up to the glass counter. Submitted items jump to the front of the Spark writer &amp; render queue.</p>
-        <div class="pitch-chips" aria-label="Example item ideas">
-          <button class="chip" type="button" data-item="1969 Apollo 11 Backup Flight Checklist" data-price="45000" data-notes="Found inside my uncle's NASA tool chest in Henderson.">🚀 Apollo Checklist</button>
-          <button class="chip" type="button" data-item="1974 Stardust Casino Neon Cocktail Sign" data-price="12000" data-notes="Pulled off the wall before the old lounge got remodeled.">🎰 Stardust Neon</button>
-          <button class="chip" type="button" data-item="1985 Unreleased Gold Nintendo Test Cartridge" data-price="28000" data-notes="Won it in a mall tournament and kept it in a shoebox.">🕹️ Prototype NES</button>
-          <button class="chip" type="button" data-item="1889 Brass Pocket Astrolabe" data-price="6500" data-notes="Bought at a Reno estate sale with original velvet box.">🧭 Brass Astrolabe</button>
-        </div>
-        <form id="submit-form">
-          <label>
-            Item Name
-            <input id="input-item" name="item_name" required minlength="3" maxlength="120" placeholder="e.g. 1966 Shelby Cobra Prototype Steering Wheel" />
-          </label>
-          <div class="row-2">
-            <label>
-              Asking Price ($)
-              <input id="input-price" name="asking_price" type="number" min="1" max="100000000" value="15000" required />
-            </label>
-            <label>
-              Your Name
-              <input id="input-by" name="submitted_by" maxlength="48" placeholder="Gary from Henderson" />
-            </label>
-          </div>
-          <label>
-            Origin / Backstory (optional)
-            <textarea id="input-notes" name="notes" rows="2" maxlength="300" placeholder="Estate sale find, attic heirloom, or wild Vegas story..."></textarea>
-          </label>
-          <button class="btn btn-gold full" type="submit">WALK INTO THE SHOP</button>
-          <div id="submit-feedback" class="feedback"></div>
-        </form>
-      </section>
-
-      <section class="panel ledger-panel">
-        <div class="panel-head">
-          <h3>SHOP LEDGER</h3>
-          <span class="muted small">LIVE REGISTER</span>
-        </div>
-        <div class="ledger-stats">
-          <div class="stat">
-            <span class="stat-label">CASH SPENT</span>
+        <div class="ledger-grid">
+          <div class="ledger-stat">
+            <span class="metric-label">Spent</span>
             <strong id="stat-spent">$0</strong>
           </div>
-          <div class="stat">
-            <span class="stat-label">AVG LOWBALL</span>
+          <div class="ledger-stat">
+            <span class="metric-label">Avg discount</span>
             <strong id="stat-discount">0%</strong>
           </div>
-          <div class="stat">
-            <span class="stat-label">DEALS / WALKS</span>
+          <div class="ledger-stat">
+            <span class="metric-label">Deals / Walks</span>
             <strong id="stat-deals">0 / 0</strong>
           </div>
         </div>
-        <h4 class="subhead">RECENT VAULT ACQUISITIONS</h4>
+        <div class="sub-label">Recent purchases</div>
         <ul id="inventory-list" class="inventory-list"></ul>
+      </section>
+
+      <section class="m3-card">
+        <div class="card-head">
+          <h2>Pitch an item</h2>
+          <span class="muted-label">Counter queue</span>
+        </div>
+        <p class="card-desc">Suggest an object for a future walk-in segment.</p>
+        <form id="submit-form" class="m3-form">
+          <label class="field">
+            <span>Item</span>
+            <input id="input-item" name="item_name" required minlength="3" maxlength="120" placeholder="e.g. 1966 Shelby prototype steering wheel" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Asking ($)</span>
+              <input id="input-price" name="asking_price" type="number" min="1" max="100000000" value="5000" required />
+            </label>
+            <label class="field">
+              <span>Your name</span>
+              <input id="input-by" name="submitted_by" maxlength="48" placeholder="Optional" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Backstory (optional)</span>
+            <textarea id="input-notes" name="notes" rows="2" maxlength="300" placeholder="Where it came from or why it's rare"></textarea>
+          </label>
+          <button class="m3-btn m3-btn-filled full-width" type="submit">
+            <span class="material-symbols-rounded" aria-hidden="true">add_circle</span>
+            <span>Submit to counter</span>
+          </button>
+          <div id="submit-feedback" class="form-feedback" role="status"></div>
+        </form>
       </section>
     </aside>
   </main>
 
   <footer class="footer">
-    <span>BESTICANDOIS.COM • Non-commercial 24/7 AI parody broadcast</span>
-    <span>GOLD &amp; ALUMINUM PAWN • LAS VEGAS, NV</span>
+    <span>besticandois.com</span>
+    <span>Gold &amp; Aluminum Pawn · Las Vegas</span>
   </footer>
 
   <script src="/static/app.js"></script>
