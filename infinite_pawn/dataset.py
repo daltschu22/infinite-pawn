@@ -575,7 +575,9 @@ def extract_voice_and_frame_refs(
                     break
                 j += 1
             dur = run_end - run_start
-            if 4.5 <= dur <= 9.0:
+            transcript = " ".join(texts).strip()
+            # Reject segments with inline "- " turn switches so every ref WAV is 100% pure solo speech
+            if 4.5 <= dur <= 9.0 and " - " not in transcript and not transcript.startswith("- "):
                 idx = len(found[sp]) + 1
                 wav_path = voices_dir / f"{sp}_{idx}.wav"
                 jpg_path = stills_dir / f"{sp}_{idx}.jpg"
@@ -583,19 +585,22 @@ def extract_voice_and_frame_refs(
                     [
                         "ffmpeg", "-v", "error", "-y",
                         "-ss", f"{run_start:.3f}", "-i", str(ep), "-t", f"{min(7.5, dur):.3f}",
-                        "-vn", "-ac", "2", "-ar", "32000", "-c:a", "pcm_s16le", str(wav_path),
+                        "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", str(wav_path),
                     ],
                     check=True,
                 )
-                subprocess.run(
-                    [
-                        "ffmpeg", "-v", "error", "-y",
-                        "-ss", f"{run_start + dur / 2.0:.3f}", "-i", str(ep),
-                        "-vframes", "1", "-q:v", "2", str(jpg_path),
-                    ],
-                    check=True,
-                )
-                transcript = " ".join(texts).strip()
+                extra_stills: list[str] = []
+                for f_idx, offset in enumerate((min(1.0, dur * 0.2), dur * 0.5, max(0.5, dur - 1.0))):
+                    out_j = jpg_path if f_idx == 1 else (stills_dir / f"{sp}_{idx}_{chr(ord('a') + f_idx)}.jpg")
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-v", "error", "-y",
+                            "-ss", f"{run_start + offset:.3f}", "-i", str(ep),
+                            "-vframes", "1", "-q:v", "2", str(out_j),
+                        ],
+                        check=True,
+                    )
+                    extra_stills.append(str(out_j))
                 txt_path = voices_dir / f"{sp}_{idx}.txt"
                 txt_path.write_text(transcript + "\n", encoding="utf-8")
                 if idx == 1:
@@ -611,6 +616,7 @@ def extract_voice_and_frame_refs(
                         "wav": str(wav_path),
                         "txt": str(txt_path),
                         "still": str(jpg_path),
+                        "stills": extra_stills,
                     }
                 )
                 i = j + 10
@@ -634,32 +640,56 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
         headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
     descriptions = {
-        "rick": "Rick Harrison (stocky bald middle-aged man wearing a black Gold & Silver Pawn polo shirt)",
-        "chumlee": "Chumlee (heavyset younger man with long dark hair and beard/goatee wearing a black pawn shop shirt)",
-        "corey": "Corey Harrison (heavyset younger man with short hair and goatee/stubble, tattooed forearms, black shirt)",
-        "old_man": "Richard 'The Old Man' Harrison (elderly man with slicked-back silver-white hair and dark glasses)",
+        "rick": (
+            "Rick Harrison (stocky bald/shaved-head middle-aged man with small goatee wearing a black Gold & Silver "
+            "Pawn polo shirt behind the pawn shop counter or in confessional)"
+        ),
+        "chumlee": (
+            "Chumlee / Austin Russell (heavyset young man in his 30s with long dark hair or ponytail and full beard/goatee, "
+            "wearing a black Gold & Silver Pawn shirt or hoodie)"
+        ),
+        "corey": (
+            "Corey Harrison (heavyset younger man with short brown hair, goatee/stubble, full sleeve tattoos on his arms, "
+            "wearing a black Gold & Silver Pawn shirt)"
+        ),
+        "old_man": (
+            "Richard 'The Old Man' Harrison (grumpy elderly man in his 70s with slicked-back white hair, weathered face, "
+            "usually wearing tinted glasses and a dark short-sleeve button-up shirt behind a pawn counter or office desk — "
+            "NOT a smiling guest or antique expert in a blazer/suit)"
+        ),
     }
 
     chosen: dict[str, str] = {}
     for sp, desc in descriptions.items():
         candidates: list[Path] = []
+        seen: set[Path] = set()
         for entry in manifest.get(sp, []):
-            p = Path(entry["still"])
-            if p.is_file():
-                candidates.append(p)
-        # Also scan dataset frames if available so we always find a clean on-camera shot
+            for still_str in entry.get("stills") or [entry["still"]]:
+                p = Path(still_str)
+                if p.is_file() and p not in seen:
+                    candidates.append(p)
+                    seen.add(p)
+        # Also scan dataset frames if available so we always find a crisp, well-lit broadcast face shot
         ds_frames = sorted((settings.data_dir / "datasets" / "pawn_stars_v1" / "frames").glob("*.jpg"))
-        for p in ds_frames[:40]:
-            candidates.append(p)
+        for p in ds_frames[:120]:
+            if p not in seen:
+                candidates.append(p)
+                seen.add(p)
 
         best_path: Path | None = None
         best_score = -1
+        best_reason = ""
         for cand in candidates:
             b64 = base64.b64encode(cand.read_bytes()).decode("ascii")
             prompt = (
-                f"Does this broadcast TV frame clearly show {desc} facing mostly forward or 3/4 in a clean live-action "
-                "pawn shop shot (NOT an object closeup, NOT a document, NOT a trivia card, NOT someone else)? "
-                'Return ONLY JSON: {"match": true/false, "score": 0-10}'
+                f"Inspect this Pawn Stars TV frame. Does it clearly show {desc}?\n"
+                "Rate ONLY as a high-quality reference portrait for AI video/talking-head generation:\n"
+                "- match MUST be FALSE if the person is someone else (customer, expert, bystander), an item closeup, "
+                "a trivia card, or far away in a doorway.\n"
+                "- Give score 9-10 ONLY if the target cast member is sharply focused in the foreground (medium closeup "
+                "or 3/4 counter shot), face clearly visible and well-lit, NO lens flare, NO motion blur, NO bright doorway glare.\n"
+                "- Give score 5-7 if it's the right person but wide/blurry/dark/partially turned away.\n"
+                'Return ONLY JSON: {"match": true/false, "sharp_foreground": true/false, "score": 0-10, "reason": "short 8-word reason"}'
             )
             payload = {
                 "model": settings.llm_model,
@@ -682,17 +712,30 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
                 raw = re.sub(r"<think>.*?</think>", "", resp.json()["choices"][0]["message"].get("content") or "", flags=re.DOTALL)
                 s, e = raw.find("{"), raw.rfind("}")
                 parsed = json.loads(raw[s : e + 1])
-                if parsed.get("match") and int(parsed.get("score", 0)) > best_score:
-                    best_score = int(parsed.get("score", 0))
+                score = int(parsed.get("score", 0))
+                sharp = bool(parsed.get("sharp_foreground", False))
+                reason = str(parsed.get("reason", ""))
+                if parsed.get("match") and score > best_score:
+                    best_score = score
                     best_path = cand
-                    if best_score >= 9:
+                    best_reason = reason
+                    if best_score >= 9 and sharp:
                         break
             except Exception as exc:
                 log.warning("VLM ref check failed for %s: %s", cand.name, exc)
 
-        if best_path:
+        if best_path and best_score >= 7:
             canonical = stills_dir / f"{sp}.jpg"
             canonical.write_bytes(best_path.read_bytes())
             chosen[sp] = str(canonical)
-            log.info("Verified best portrait for %s (score=%d): %s -> %s", sp, best_score, best_path.name, canonical)
+            log.info(
+                "Verified best portrait for %s (score=%d, %s): %s -> %s",
+                sp,
+                best_score,
+                best_reason,
+                best_path.name,
+                canonical,
+            )
+        else:
+            log.warning("No crisp >=7 portrait found for %s (best=%d: %s)", sp, best_score, best_reason)
     return chosen

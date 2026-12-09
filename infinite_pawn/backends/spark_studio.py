@@ -306,22 +306,31 @@ class SparkStudioBackend(MediaBackend):
         return output_path
 
     def synthesize_voices_batch(self, takes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Batch-synthesize dialogue WAVs via Fish Audio Drama 3 (single 18s load for all shots!).
+        """Batch-synthesize dialogue WAVs via Fish Audio Drama 3 (single ~18s load for all shots!).
+
+        Normalizes every ref_audio to 44.1 kHz mono 16-bit WAV (required by Drama 3's CUDA codec),
+        reads JSON responses from stderr, detects/retries Drama 3 silent stalls inside the same
+        loaded server, and trims trailing silence to a clean [2.15s, 14.5s] WAV.
 
         Each item in `takes` is:
             {"text": str, "output_path": Path, "seed": int,
              "ref_audio": Path | None, "ref_text": str | None}
-        Returns list of {"output_path": Path, "audio_s": float}.
+        Returns list of {"output_path": Path, "audio_s": float, "retries": int}.
         """
         if not takes:
             return []
 
         run_id = uuid.uuid4().hex[:8]
         rdir = f"{self.remote_tmp}/voice_{run_id}"
+        local_work: Path | None = None
         if self.is_remote:
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
+        else:
+            local_work = Path(takes[0]["output_path"]).parent / f".drama3_{run_id}"
+            local_work.mkdir(parents=True, exist_ok=True)
+            rdir = str(local_work)
 
-        requests_payload: list[dict[str, Any]] = []
+        jobs_payload: list[dict[str, Any]] = []
         output_pairs: list[tuple[str, Path]] = []
         uploaded_refs: dict[str, str] = {}
 
@@ -331,17 +340,20 @@ class SparkStudioBackend(MediaBackend):
                 local_out.parent.mkdir(parents=True, exist_ok=True)
                 target_wav = f"{rdir}/take_{idx:02d}.wav" if self.is_remote else str(local_out)
                 output_pairs.append((target_wav, local_out))
+                clean_text = " ".join(str(take["text"]).split())
+                word_count = max(1, len(clean_text.split()))
+                max_frames = max(130, min(340, int(word_count * 15 + 65)))
                 req: dict[str, Any] = {
-                    "text": f"<|speaker:0|>{str(take['text']).strip()}",
+                    "text": f"<|speaker:0|>{clean_text}",
                     "wav": target_wav,
                     "seed": int(take.get("seed", 42 + idx)),
-                    "temperature": float(take.get("temperature", 0.9)),
+                    "temperature": float(take.get("temperature", 0.85)),
                     "top_k": int(take.get("top_k", 30)),
                     "top_p": float(take.get("top_p", 0.9)),
-                    "max_frames": 450,
+                    "max_frames": max_frames,
                 }
                 ref_audio = take.get("ref_audio")
-                ref_text = (take.get("ref_text") or "").strip()
+                ref_text = " ".join(str(take.get("ref_text") or "").split())
                 if ref_audio and Path(ref_audio).is_file():
                     ref_key = str(Path(ref_audio).resolve())
                     if self.is_remote:
@@ -352,41 +364,181 @@ class SparkStudioBackend(MediaBackend):
                         req["ref_audio"] = ref_key
                     if ref_text:
                         req["ref_text"] = ref_text
-                requests_payload.append(req)
+                jobs_payload.append(req)
 
-            jsonl_blob = "\n".join(json.dumps(r, ensure_ascii=False) for r in requests_payload) + "\n"
+            jobs_json = json.dumps(jobs_payload, ensure_ascii=False)
+            runner_py = r'''
+import json, math, os, shutil, struct, subprocess, sys, wave
+
+work_dir = sys.argv[1]
+jobs = json.loads(sys.stdin.read())
+drama_dir = os.environ.get("PREFIX", "/opt/imagination-studio/runtime") + "/drama3"
+drama_bin = os.environ.get("DRAMA3_CUDA_BIN", drama_dir + "/bin/drama3-generate")
+drama_lib = os.environ.get("DRAMA3_CUDA_LIB", drama_dir + "/lib")
+drama_model = os.environ.get("DRAMA3_CUDA_MODEL", os.path.expanduser("~/models/drama-3"))
+drama_codec = os.environ.get("DRAMA3_CUDA_CODEC", drama_dir + "/codec-v1.safetensors")
+
+def wav_stats(path):
+    with wave.open(path, "rb") as w:
+        rate, ch, width, nframes = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+        raw = w.readframes(nframes)
+    dur = nframes / float(rate) if rate else 0.0
+    if width != 2 or not rate or not nframes:
+        return dur, None, 0.0
+    step = ch * 2
+    samples = struct.unpack(f"<{len(raw)//2}h", raw)
+    if ch > 1:
+        mono = [sum(samples[i:i+ch]) / ch for i in range(0, len(samples) - ch + 1, ch)]
+    else:
+        mono = samples
+    win = max(1, rate // 20)  # 50 ms
+    thresh = 32768.0 * (10.0 ** (-30.0 / 20.0))
+    voiced = quiet = 0
+    last_voiced_idx = 0
+    total_wins = len(mono) // win
+    for idx in range(total_wins):
+        chunk = mono[idx*win:(idx+1)*win]
+        rms = math.sqrt(sum(s*s for s in chunk) / win)
+        if rms >= thresh:
+            voiced += 1
+            quiet = 0
+            last_voiced_idx = idx + 1
+        else:
+            quiet += 1
+            if voiced >= 12 and quiet * 0.05 >= 6.0:
+                return dur, round((idx + 1 - quiet) * 0.05, 2), round(voiced * 0.05, 2)
+    stall_at = round((total_wins - quiet) * 0.05, 2) if (voiced >= 12 and quiet * 0.05 >= 2.6) else None
+    return dur, stall_at, round(last_voiced_idx * 0.05, 2)
+
+# Convert all reference clips to 44.1 kHz mono 16-bit WAV (required by drama3-generate)
+clean_refs = {}
+for idx, req in enumerate(jobs):
+    src = req.get("ref_audio")
+    if src and src not in clean_refs:
+        dst = os.path.join(work_dir, f"ref_{len(clean_refs):02d}.wav")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", dst],
+            check=True,
+        )
+        clean_refs[src] = dst
+    if src:
+        req["ref_audio"] = clean_refs[src]
+
+env = dict(os.environ)
+env["LD_LIBRARY_PATH"] = drama_lib + (":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+proc = subprocess.Popen(
+    [drama_bin, "--model", drama_model, "--codec", drama_codec, "--serve", "1"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.PIPE,
+    text=True,
+    bufsize=1,
+    env=env,
+)
+
+def ask(req):
+    proc.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+    proc.stdin.flush()
+    while True:
+        line = proc.stderr.readline()
+        if not line:
+            raise RuntimeError("drama3-generate exited unexpectedly before replying")
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                obj = json.loads(s)
+                if "wav" in obj or "audio_s" in obj or "frames" in obj or "error" in obj:
+                    if obj.get("error"):
+                        raise RuntimeError(f"drama3-generate error: {obj['error']}")
+                    return obj
+            except json.JSONDecodeError:
+                pass
+
+results = []
+try:
+    for idx, req in enumerate(jobs):
+        out_wav = req["wav"]
+        ans = ask(req)
+        dur, stall_at, voiced_end = wav_stats(out_wav)
+        retries = 0
+        best_score = (0 if stall_at is not None else 1, voiced_end)
+        while (stall_at is not None or voiced_end < 1.2) and retries < 2:
+            retries += 1
+            alt_wav = out_wav + f".try{retries}.wav"
+            alt_req = dict(req, wav=alt_wav, seed=int(req["seed"]) + retries * 17)
+            alt_ans = ask(alt_req)
+            alt_dur, alt_stall, alt_voiced = wav_stats(alt_wav)
+            alt_score = (0 if alt_stall is not None else 1, alt_voiced)
+            if alt_score > best_score:
+                shutil.move(alt_wav, out_wav)
+                ans, dur, stall_at, voiced_end = alt_ans, alt_dur, alt_stall, alt_voiced
+                best_score = alt_score
+            else:
+                os.unlink(alt_wav)
+
+        # Trim trailing silence/stall cleanly and clamp to Ref2VA's safe [2.15, 14.5]s window
+        trimmed = out_wav + ".trim.wav"
+        af = "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-34dB,areverse,apad=pad_dur=0.22"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", out_wav, "-af", af, "-t", "14.5", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", trimmed],
+            check=True,
+        )
+        t_dur, _, _ = wav_stats(trimmed)
+        if t_dur < 2.15:
+            padded = out_wav + ".pad.wav"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", trimmed, "-af", f"apad=whole_dur=2.20", "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", padded],
+                check=True,
+            )
+            shutil.move(padded, trimmed)
+            t_dur, _, _ = wav_stats(trimmed)
+        shutil.move(trimmed, out_wav)
+        results.append({
+            "audio_s": round(t_dur, 3),
+            "raw_s": round(dur, 3),
+            "stalled": stall_at is not None,
+            "retries": retries,
+        })
+finally:
+    try:
+        proc.stdin.close()
+        proc.wait(timeout=15)
+    except Exception:
+        proc.kill()
+
+print("PAWN_DRAMA3_RESULTS:" + json.dumps(results))
+'''
             # Stop ComfyUI first so Drama 3 (42 GB) has full headroom on GB10, run batch, then exit cleanly
             script = (
                 "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
-                "DRAMA_DIR=\"${PREFIX:-/opt/imagination-studio/runtime}/drama3\"\n"
-                "DRAMA_BIN=\"${DRAMA3_CUDA_BIN:-$DRAMA_DIR/bin/drama3-generate}\"\n"
-                "DRAMA_LIB=\"${DRAMA3_CUDA_LIB:-$DRAMA_DIR/lib}\"\n"
-                "DRAMA_MODEL=\"${DRAMA3_CUDA_MODEL:-$HOME/models/drama-3}\"\n"
-                "DRAMA_CODEC=\"${DRAMA3_CUDA_CODEC:-$DRAMA_DIR/codec-v1.safetensors}\"\n"
-                "export LD_LIBRARY_PATH=\"$DRAMA_LIB:${LD_LIBRARY_PATH:-}\"\n"
-                "\"$DRAMA_BIN\" --model \"$DRAMA_MODEL\" --codec \"$DRAMA_CODEC\" --serve 1 <<'__DRAMA3_BATCH__'\n"
-                f"{jsonl_blob}"
-                "__DRAMA3_BATCH__\n"
+                f"cat <<'__DRAMA3_PY__' > {shlex.quote(rdir + '/run_drama3.py')}\n"
+                f"{runner_py}\n"
+                "__DRAMA3_PY__\n"
+                f"{shlex.quote(self.python_bin)} {shlex.quote(rdir + '/run_drama3.py')} {shlex.quote(rdir)} <<'__DRAMA3_JOBS__'\n"
+                f"{jobs_json}\n"
+                "__DRAMA3_JOBS__\n"
             )
             out = self._run_shell(script, timeout=600)
             answers: list[dict[str, Any]] = []
             for line in out.splitlines():
-                line = line.strip()
-                if line.startswith("{") and line.endswith("}"):
-                    try:
-                        parsed = json.loads(line)
-                        if "audio_s" in parsed or "frames" in parsed or "wav" in parsed:
-                            answers.append(parsed)
-                    except json.JSONDecodeError:
-                        pass
+                if line.startswith("PAWN_DRAMA3_RESULTS:"):
+                    answers = json.loads(line.split("PAWN_DRAMA3_RESULTS:", 1)[1])
 
             results: list[dict[str, Any]] = []
             for idx, (remote_wav, local_out) in enumerate(output_pairs):
                 if self.is_remote:
                     self._download(remote_wav, local_out)
-                audio_s = float(answers[idx].get("audio_s", 5.0)) if idx < len(answers) else 5.0
-                log.info("Drama 3 synthesized %s (%.2fs)", local_out.name, audio_s)
-                results.append({"output_path": local_out, "audio_s": audio_s})
+                meta = answers[idx] if idx < len(answers) else {}
+                audio_s = float(meta.get("audio_s", 5.0))
+                retries = int(meta.get("retries", 0))
+                log.info(
+                    "Drama 3 synthesized %s (%.2fs, raw=%.2fs, retries=%d)",
+                    local_out.name,
+                    audio_s,
+                    float(meta.get("raw_s", audio_s)),
+                    retries,
+                )
+                results.append({"output_path": local_out, "audio_s": audio_s, "retries": retries})
             return results
         finally:
             if self.is_remote:
@@ -395,3 +547,7 @@ class SparkStudioBackend(MediaBackend):
                     check=False,
                     timeout=30,
                 )
+            elif local_work is not None:
+                import shutil as _shutil
+
+                _shutil.rmtree(local_work, ignore_errors=True)
