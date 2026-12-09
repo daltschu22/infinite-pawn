@@ -56,7 +56,8 @@ class ComfyUIBackend(MediaBackend):
             json={"prompt": workflow, "client_id": client_id},
             timeout=60,
         )
-        resp.raise_for_status()
+        if not resp.ok:
+            raise RuntimeError(f"ComfyUI rejected prompt ({resp.status_code}): {resp.text[:1500]}")
         prompt_id = resp.json()["prompt_id"]
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -190,7 +191,7 @@ class ComfyUIBackend(MediaBackend):
             "3": {
                 "class_type": "WanVideoModelLoader",
                 "inputs": {
-                    "model": "Wan2_1-I2V-14B-480P_bf16.safetensors",
+                    "model": "wan2.1_i2v_480p_14B_bf16.safetensors",
                     "base_precision": "bf16",
                     "quantization": "disabled",
                     "load_device": "main_device",
@@ -199,7 +200,7 @@ class ComfyUIBackend(MediaBackend):
                     "multitalk_model": ["1", 0],
                 },
             },
-            "4": {"class_type": "WanVideoVAELoader", "inputs": {"model_name": "Wan2_1_VAE_bf16.safetensors", "precision": "bf16"}},
+            "4": {"class_type": "WanVideoVAELoader", "inputs": {"model_name": "wan_2.1_vae.safetensors", "precision": "bf16"}},
             "5": {"class_type": "CLIPVisionLoader", "inputs": {"clip_name": "clip_vision_h.safetensors"}},
             "6": {"class_type": "LoadImage", "inputs": {"image": uploaded_img}},
             "7": {
@@ -231,7 +232,7 @@ class ComfyUIBackend(MediaBackend):
             "9": {
                 "class_type": "WanVideoTextEncodeCached",
                 "inputs": {
-                    "model_name": "umt5-xxl-enc-bf16.safetensors",
+                    "model_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                     "precision": "bf16",
                     "positive_prompt": prompt,
                     "negative_prompt": neg_prompt,

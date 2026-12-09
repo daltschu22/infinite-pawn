@@ -46,10 +46,11 @@ hf download Comfy-Org/Wan_2.1_ComfyUI_repackaged \
   split_files/vae/wan_2.1_vae.safetensors \
   --local-dir "$MODELS/_wan_stage"
 
-ln -sf "$MODELS/_wan_stage/split_files/diffusion_models/wan2.1_i2v_480p_14B_bf16.safetensors" "$MODELS/diffusion_models/wan2.1_i2v_480p_14B_bf16.safetensors"
-ln -sf "$MODELS/_wan_stage/split_files/clip_vision/clip_vision_h.safetensors" "$MODELS/clip_vision/clip_vision_h.safetensors"
-[ -f "$MODELS/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" ] || ln -sf "$MODELS/_wan_stage/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" "$MODELS/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
-[ -f "$MODELS/vae/wan_2.1_vae.safetensors" ] || ln -sf "$MODELS/_wan_stage/split_files/vae/wan_2.1_vae.safetensors" "$MODELS/vae/wan_2.1_vae.safetensors"
+# Use RELATIVE symlinks so they resolve identically on host and inside spark-comfyui Docker (/opt/ComfyUI/models)
+ln -sf "../_wan_stage/split_files/diffusion_models/wan2.1_i2v_480p_14B_bf16.safetensors" "$MODELS/diffusion_models/wan2.1_i2v_480p_14B_bf16.safetensors"
+ln -sf "../_wan_stage/split_files/clip_vision/clip_vision_h.safetensors" "$MODELS/clip_vision/clip_vision_h.safetensors"
+ln -sf "../_wan_stage/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors" "$MODELS/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+ln -sf "../_wan_stage/split_files/vae/wan_2.1_vae.safetensors" "$MODELS/vae/wan_2.1_vae.safetensors"
 
 echo "==> Downloading InfiniteTalk Single + Multi weights and LightX2V 4-step I2V LoRA..."
 hf download Kijai/WanVideo_comfy \
@@ -58,9 +59,9 @@ hf download Kijai/WanVideo_comfy \
   Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors \
   --local-dir "$MODELS/_infinitetalk_stage"
 
-ln -sf "$MODELS/_infinitetalk_stage/InfiniteTalk/Wan2_1-InfiniTetalk-Single_fp16.safetensors" "$MODELS/diffusion_models/InfiniteTalk/Wan2_1-InfiniTetalk-Single_fp16.safetensors"
-ln -sf "$MODELS/_infinitetalk_stage/InfiniteTalk/Wan2_1-InfiniteTalk-Multi_fp16.safetensors" "$MODELS/diffusion_models/InfiniteTalk/Wan2_1-InfiniteTalk-Multi_fp16.safetensors"
-ln -sf "$MODELS/_infinitetalk_stage/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors" "$MODELS/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
+ln -sf "../../_infinitetalk_stage/InfiniteTalk/Wan2_1-InfiniTetalk-Single_fp16.safetensors" "$MODELS/diffusion_models/InfiniteTalk/Wan2_1-InfiniTetalk-Single_fp16.safetensors"
+ln -sf "../../_infinitetalk_stage/InfiniteTalk/Wan2_1-InfiniteTalk-Multi_fp16.safetensors" "$MODELS/diffusion_models/InfiniteTalk/Wan2_1-InfiniteTalk-Multi_fp16.safetensors"
+ln -sf "../_infinitetalk_stage/Lightx2v/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors" "$MODELS/loras/lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors"
 
 echo "==> Downloading wav2vec2 audio encoder for InfiniteTalk..."
 hf download TencentGameMate/chinese-wav2vec2-base \
