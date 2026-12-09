@@ -193,9 +193,10 @@ class ComfyUIBackend(MediaBackend):
                 "inputs": {
                     "model": "wan2.1_i2v_480p_14B_bf16.safetensors",
                     "base_precision": "bf16",
-                    "quantization": "disabled",
+                    "quantization": "fp8_e4m3fn_fast",
                     "load_device": "main_device",
                     "attention_mode": "sageattn",
+                    "rms_norm_function": "pytorch",
                     "lora": ["2", 0],
                     "multitalk_model": ["1", 0],
                 },
