@@ -51,7 +51,7 @@ class SparkModeClient:
             return st
         resp = requests.post(
             f"{self.base_url}/switch",
-            json={"mode": target_mode},
+            json={"target": target_mode},
             timeout=15.0,
         )
         resp.raise_for_status()

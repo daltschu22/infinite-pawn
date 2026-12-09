@@ -126,7 +126,8 @@ class EpisodeRenderer:
                 seed=_stable_seed(f"{script.episode_id}:customer"),
             )
 
-        if not (skip_existing and expert_ref.is_file()):
+        uses_expert = any("expert" in s.cast_refs for s in script.shots) and bool(script.expert_visual_prompt)
+        if uses_expert and not (skip_existing and expert_ref.is_file()):
             log.info("[%s] Generating expert portrait: %s", script.episode_id, script.expert_name)
             self.backend.generate_image(
                 f"{script.expert_visual_prompt} Medium close-up portrait inside a Las Vegas pawn shop. {style}",
@@ -141,8 +142,9 @@ class EpisodeRenderer:
             "chumbo": bible_assets["cast:chumbo"],
             "pops": bible_assets["cast:pops"],
             "customer": customer_ref,
-            "expert": expert_ref,
         }
+        if uses_expert and expert_ref.is_file():
+            role_image_map["expert"] = expert_ref
 
         keyframes: list[Path] = []
         for shot in script.shots:

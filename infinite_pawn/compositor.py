@@ -93,7 +93,10 @@ def render_chyron_overlay(
     scale = width / 864.0
 
     # --- Top-right subtle LIVE channel bug ---
-    bug_w = int(172 * scale)
+    bug_font = _load_font(max(11, int(13 * scale)), bold=True)
+    bug_label = str(bible["show"].get("domain") or bible["show"]["title"]).upper()
+    lb = draw.textbbox((0, 0), bug_label, font=bug_font)
+    bug_w = (lb[2] - lb[0]) + int(36 * scale)
     bug_h = int(30 * scale)
     bug_x = width - bug_w - int(18 * scale)
     bug_y = int(14 * scale)
@@ -109,9 +112,7 @@ def render_chyron_overlay(
     dot_cx = bug_x + int(14 * scale)
     dot_cy = bug_y + bug_h // 2
     draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(225, 45, 45, 255))
-    bug_font = _load_font(max(11, int(13 * scale)), bold=True)
-    show_title = str(bible["show"]["title"]).upper()
-    draw.text((dot_cx + int(10 * scale), bug_y + int(7 * scale)), f"{show_title}", font=bug_font, fill=(246, 224, 152, 245))
+    draw.text((dot_cx + int(10 * scale), bug_y + int(7 * scale)), bug_label, font=bug_font, fill=(246, 224, 152, 245))
 
     # --- Lower-third History-Channel style brass chyron ---
     if shot.chyron_title or shot.chyron_subtitle:

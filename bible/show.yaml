@@ -1,9 +1,10 @@
 show:
   title: "INFINITE PAWN"
+  domain: "besticandois.com"
   shop_name: "GOLD & ALUMINUM PAWN"
   city: "LAS VEGAS, NV"
   channel_number: "CH 42"
-  tagline: "YOU NEVER KNOW WHAT'S GONNA WALK THROUGH THAT DOOR"
+  tagline: "BEST I CAN DO IS $14 — 24/7 GENERATIVE PAWN TV"
   visual_style: >-
     Candid 2010s American cable reality television aesthetic, handheld ENG broadcast camera,
     slightly harsh overhead fluorescent shop lighting, natural skin texture, shallow depth of field,
@@ -90,33 +91,33 @@ expert_archetypes:
   - "retired carnival and roadside-oddities authenticator in a faded denim jacket and thick handlebar mustache"
 
 seed_premises:
+  - item: "1968 Apollo-Era Brass Slide Rule Used by a Nevada Test Site Engineer"
+    asking_price: 18000
+    customer_name: "Gary"
+    customer_occupation: "Retired Machinist"
+    expert_specialty: "Mid-Century Aerospace & Cold War Calculation Instruments"
+  - item: "1959 Sands Hotel Silver Cocktail Shaker Engraved for a Lounge Bandleader"
+    asking_price: 12500
+    customer_name: "Brenda"
+    customer_occupation: "Estate Sale Collector"
+    expert_specialty: "Golden-Era Las Vegas Casino & Rat Pack Ephemera"
+  - item: "Prototype 1983 Portable Folding TV Made for an Unreleased Airline Seat"
+    asking_price: 9500
+    customer_name: "Toby"
+    customer_occupation: "Vintage Electronics Tinkerer"
+    expert_specialty: "Obscure 1980s Consumer Electronics & Industrial Prototypes"
+  - item: "Victorian Brass Pocket Sundial Compass Inside an Inlaid Walnut Case"
+    asking_price: 6800
+    customer_name: "Marlene"
+    customer_occupation: "Antique Shop Browser"
+    expert_specialty: "Nineteenth-Century Maritime & Pocket Navigation Instruments"
+  - item: "1974 Evel Knievel Stunt Pit Crew Satin Jacket With Original Track Pass"
+    asking_price: 24000
+    customer_name: "Daryl"
+    customer_occupation: "Motorcycle Restorer"
+    expert_specialty: "1970s Daredevil & Motorsport Memorabilia"
   - item: "1994 Translucent Purple Tamagotchi Allegedly Dropped by a Minor-League Umpire"
     asking_price: 45000
-    customer_name: "Gary"
+    customer_name: "Kev"
     customer_occupation: "Part-Time Cloud Photographer"
     expert_specialty: "Unverified 1990s Sporting-Official Pocket Electronics"
-  - item: "Jar of Certified 1997 Las Vegas Convention Center Air (Unopened)"
-    asking_price: 28000
-    customer_name: "Brenda"
-    customer_occupation: "Estate Sale Influencer"
-    expert_specialty: "Archival Municipal Atmospheres & Vintage Jars"
-  - item: "Haunted 2002 George Foreman Grill That Only Leaves One Diagonal Char Mark"
-    asking_price: 60000
-    customer_name: "Toby"
-    customer_occupation: "Amateur Paranormal Sous-Chef"
-    expert_specialty: "Possessed Early-2000s Countertop Appliances"
-  - item: "Half-Used 1986 Blockbuster Membership Card Signed by Some Guy Named Dave"
-    asking_price: 15000
-    customer_name: "Kev"
-    customer_occupation: "Garage Optimist"
-    expert_specialty: "Late-Twentieth-Century Laminated Rental Ephemera"
-  - item: "Prototype Left-Handed Rotary Toaster from an Unbuilt 1974 World's Fair Pavilion"
-    asking_price: 95000
-    customer_name: "Marlene"
-    customer_occupation: "Retired Motel Concierge"
-    expert_specialty: "Speculative Mid-Century Breakfast Engineering"
-  - item: "Gold-Plated Bowling Shoe Allegedly Worn During a 1989 Reno Parking Dispute"
-    asking_price: 32000
-    customer_name: "Daryl"
-    customer_occupation: "Self-Taught Trophy Broker"
-    expert_specialty: "Northern Nevada Footwear & Minor Municipal Altercations"
