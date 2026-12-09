@@ -510,7 +510,7 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
             "{\n"
             '  "keep": true/false (STRICTLY FALSE if ANY TV text graphic, lower-third name chyron, gold price banner like "$1,000"/"now $500", trivia box, or clipboard overlay appears anywhere in the frame; FALSE if historical B-roll, illustration, archival/black-and-white footage, hands-only closeup, desert shooting range, barbershop, or auto/hardware restoration shop; TRUE ONLY if a clean, graphic-free real person is clearly visible inside the Gold & Silver Pawn Shop counter/backroom, confessional room, or Vegas pawn shop parking lot),\n'
             '  "shot_type": "counter" | "confessional" | "parking_lot" | "broll" | "other",\n'
-            '  "caption": "2 factual sentences for video+audio LoRA training: describe exact camera framing (3/4 counter angle, confessional, or parking lot), the visible person(s), clothing, shop lighting, any item on the counter, and that the speaker speaks naturally on camera saying: \\"' + dialogue.replace('"', "'") + '\\". Do NOT mention TV logos or overlays."\n'
+            '  "caption": "2 factual visual sentences for video LoRA training: describe exact camera framing (3/4 counter angle, confessional, or parking lot), the visible person(s) by physical appearance and clothing (NEVER use character names like Rick/Chumlee/Corey), shop lighting, glass display cases, background customers, and any item on the counter. Do NOT quote spoken dialogue or mention TV logos/overlays."\n'
             "}"
         )
 
@@ -544,8 +544,14 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
             keep = bool(parsed.get("keep", True))
             shot_type = str(parsed.get("shot_type", "other"))
             cap = str(parsed.get("caption", "")).strip()
-            if cap and not cap.lower().startswith(trigger.lower()):
-                cap = f"{trigger}, {cap}"
+            if cap:
+                cap = re.sub(rf"^{re.escape(trigger)}\s*,\s*", "", cap, flags=re.I).strip()
+                if not cap.endswith("."):
+                    cap += "."
+                cap = (
+                    f"{trigger}, candid 2010s cable reality TV broadcast footage, subtle handheld ENG camera motion. "
+                    f"{cap} Speaking naturally on camera with realistic gestures and expressions."
+                )
             with lock:
                 item["keep"] = keep
                 item["shot_type"] = shot_type
