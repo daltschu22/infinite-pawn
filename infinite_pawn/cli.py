@@ -91,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     p_refs.add_argument("--per-speaker", type=int, default=3)
 
     sub.add_parser("verify-refs", help="Use the vision LLM to select the cleanest on-camera cast portraits for Ref2VA.")
+    sub.add_parser("clean-refs", help="Vocal-isolate cast & guest voice refs with Demucs and verify transcripts with Whisper.")
 
     p_tshot = sub.add_parser("test-shot", help="Render one quick reproducible Drama 3 -> Ref2VA Turbo voice+video test clip.")
     p_tshot.add_argument("--speaker", default="chumbo", help="Cast speaker key (brick, chumbo, pops, rick, chumlee, corey, old_man).")
@@ -247,6 +248,17 @@ def main(argv: list[str] | None = None) -> int:
             producer.spark_mode.switch_to(settings.spark_llm_mode)
         chosen = verify_cast_refs_with_vlm(settings.bible_assets_dir, settings)
         print(json.dumps(chosen, indent=2))
+        return 0
+
+    if args.cmd == "clean-refs":
+        import os as _os
+        import subprocess as _sp
+
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "clean-voice-refs.sh"
+        env = dict(_os.environ)
+        if settings.spark_ssh:
+            env["PAWN_SPARK_SSH"] = settings.spark_ssh
+        _sp.run(["bash", str(script_path), str(settings.bible_assets_dir / "voices")], env=env, check=True)
         return 0
 
     if args.cmd == "test-shot":

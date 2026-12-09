@@ -185,7 +185,7 @@ class ComfyUIBackend(MediaBackend):
                     "lora": "lightx2v_I2V_14B_480p_cfg_step_distill_rank64_bf16.safetensors",
                     "strength": 1.0,
                     "low_mem_load": False,
-                    "merge_loras": False,
+                    "merge_loras": True,
                 },
             },
             "3": {

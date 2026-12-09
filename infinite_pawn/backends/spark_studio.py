@@ -368,7 +368,7 @@ class SparkStudioBackend(MediaBackend):
                 output_pairs.append((target_wav, local_out))
                 clean_text = " ".join(str(take["text"]).split())
                 word_count = max(1, len(clean_text.split()))
-                max_frames = max(130, min(340, int(word_count * 15 + 65)))
+                max_frames = max(120, min(280, int(word_count * 12 + 55)))
                 req: dict[str, Any] = {
                     "text": f"<|speaker:0|>{clean_text}",
                     "plain_text": clean_text,
@@ -421,25 +421,38 @@ def wav_stats(path):
     else:
         mono = samples
     win = max(1, rate // 20)  # 50 ms
-    thresh = 32768.0 * (10.0 ** (-38.0 / 20.0))
+    thresh = 32768.0 * (10.0 ** (-36.0 / 20.0))
     voiced = quiet = 0
     last_voiced_idx = 0
     total_wins = len(mono) // win
+    win_dbs = []
     for idx in range(total_wins):
         chunk = mono[idx*win:(idx+1)*win]
         rms = math.sqrt(sum(s*s for s in chunk) / win)
+        win_dbs.append(20.0 * math.log10(max(1e-6, rms / 32768.0)))
         if rms >= thresh:
             voiced += 1
             quiet = 0
             last_voiced_idx = idx + 1
         else:
             quiet += 1
-            if voiced >= 12 and quiet * 0.05 >= 6.0:
+            if voiced >= 12 and quiet * 0.05 >= 4.0:
                 return dur, round((idx + 1 - quiet) * 0.05, 2), round(voiced * 0.05, 2)
+    # Detect constant-amplitude hum/drone hallucinations (e.g. >3s of flat +/-1.5dB steady tone after speech)
+    if len(win_dbs) >= 80:
+        tail = win_dbs[-60:]  # last 3.0 seconds
+        mean_db = sum(tail) / len(tail)
+        std_db = math.sqrt(sum((d - mean_db) ** 2 for d in tail) / len(tail))
+        if mean_db > -45.0 and std_db < 1.8:
+            # Find where the steady flat drone started
+            drone_idx = len(win_dbs) - 60
+            while drone_idx > 12 and abs(win_dbs[drone_idx - 1] - mean_db) < 2.5:
+                drone_idx -= 1
+            return dur, round(drone_idx * 0.05, 2), round(drone_idx * 0.05, 2)
     stall_at = round((total_wins - quiet) * 0.05, 2) if (voiced >= 12 and quiet * 0.05 >= 2.6) else None
     return dur, stall_at, round(last_voiced_idx * 0.05, 2)
 
-# Convert all reference clips to 44.1 kHz mono 16-bit WAV and level to -18 LUFS (required by drama3-generate)
+# Convert all reference clips to 44.1 kHz mono 16-bit WAV (required by drama3-generate)
 clean_refs = {}
 for idx, req in enumerate(jobs):
     src = req.get("ref_audio")
@@ -448,7 +461,6 @@ for idx, req in enumerate(jobs):
         subprocess.run(
             [
                 "ffmpeg", "-v", "error", "-y", "-i", src, "-vn",
-                "-af", "loudnorm=I=-18:TP=-2:LRA=7",
                 "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", dst,
             ],
             check=True,
@@ -501,9 +513,10 @@ try:
                 req["ref_text"] = c_txt
         ans = ask(req)
         dur, stall_at, voiced_end = wav_stats(out_wav)
+        hit_cap = (ans.get("eos") is False)
         retries = 0
-        best_score = (0 if stall_at is not None else 1, voiced_end)
-        while (stall_at is not None or voiced_end < 1.2) and retries < 4:
+        best_score = (0 if (stall_at is not None or hit_cap) else 1, -abs(dur - max(2.8, len(plain_text.split()) / 2.6)))
+        while (stall_at is not None or hit_cap or voiced_end < 1.2) and retries < 4:
             retries += 1
             alt_wav = out_wav + f".try{retries}.wav"
             alt_temp = min(1.15, float(req.get("temperature", 1.0)) + (0.05 if retries >= 3 else 0.0))
@@ -514,18 +527,19 @@ try:
             alt_req = dict(req, text=alt_text, wav=alt_wav, seed=int(req["seed"]) + retries * 17, temperature=alt_temp)
             alt_ans = ask(alt_req)
             alt_dur, alt_stall, alt_voiced = wav_stats(alt_wav)
-            alt_score = (0 if alt_stall is not None else 1, alt_voiced)
+            alt_cap = (alt_ans.get("eos") is False)
+            alt_score = (0 if (alt_stall is not None or alt_cap) else 1, -abs(alt_dur - max(2.8, len(plain_text.split()) / 2.6)))
             if alt_score > best_score:
                 shutil.move(alt_wav, out_wav)
-                ans, dur, stall_at, voiced_end = alt_ans, alt_dur, alt_stall, alt_voiced
+                ans, dur, stall_at, voiced_end, hit_cap = alt_ans, alt_dur, alt_stall, alt_voiced, alt_cap
                 best_score = alt_score
             else:
                 os.unlink(alt_wav)
 
-        if voiced_end < 1.0:
+        if voiced_end < 1.0 or stall_at is not None or hit_cap:
             raise RuntimeError(
-                f"Drama 3 take {idx} produced silent/unvoiced audio after {retries} retries "
-                f"(dur={dur:.2f}s, voiced={voiced_end:.2f}s)"
+                f"Drama 3 take {idx} failed voice quality check after {retries} retries "
+                f"(dur={dur:.2f}s, voiced={voiced_end:.2f}s, stall={stall_at}, eos={ans.get('eos')})"
             )
 
         # Trim trailing silence/stall cleanly and clamp to Ref2VA's safe [2.15, 14.5]s window

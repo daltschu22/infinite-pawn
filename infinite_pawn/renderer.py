@@ -29,6 +29,42 @@ def frames_for_audio_duration(audio_s: float, *, min_frames: int = 90, max_frame
     return min(max_frames, frames)
 
 
+def _pick_guest_voice(
+    voices_dir: Path,
+    episode_id: str,
+    role: str,
+    visual_prompt: str,
+    voice_desc: str,
+    display_name: str,
+) -> tuple[Path | None, str]:
+    """Select a clean gender-matched guest reference WAV from data/bible/voices/guests/ when available."""
+    guests_dir = voices_dir / "guests"
+    if not guests_dir.is_dir():
+        return None, ""
+    blob = f" {display_name} {visual_prompt} {voice_desc} ".lower()
+    female_markers = (
+        " woman", " female", " lady", " girl", " she ", " her ", " hers ", " alto", " soprano",
+        " mezzo", " latina", " mother", " mom", " grandma", " sister", " aunt", " actress",
+        " carmen", " maria", " linda", " sarah", " susan", " brenda", " diane", " elena", " jessica",
+    )
+    male_markers = (
+        " man", " male", " guy", " dude", " he ", " him ", " his ", " baritone", " bass", " tenor",
+        " beard", " mustache", " goatee", " father", " dad", " grandpa", " brother", " uncle",
+    )
+    f_score = sum(1 for m in female_markers if m in blob)
+    m_score = sum(1 for m in male_markers if m in blob)
+    prefix = "female" if f_score > m_score else "male"
+    cands = sorted(guests_dir.glob(f"{prefix}_*.wav"))
+    if not cands:
+        cands = sorted(guests_dir.glob("*.wav"))
+    if not cands:
+        return None, ""
+    chosen = cands[_stable_seed(f"{episode_id}:guest_voice:{role}") % len(cands)]
+    txt_path = chosen.with_suffix(".txt")
+    txt = txt_path.read_text(encoding="utf-8").strip() if txt_path.is_file() else ""
+    return chosen, txt
+
+
 def _stable_seed(key: str) -> int:
     digest = hashlib.sha256(key.encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") % 2_000_000_000
@@ -187,6 +223,13 @@ class EpisodeRenderer:
                     ref_wav = voices_dir / f"{voice_alias}.wav"
                     ref_txt_path = voices_dir / f"{voice_alias}.txt"
                 ref_text = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
+                if not ref_wav.is_file() and shot.speaker in ("customer", "expert"):
+                    vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
+                    vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
+                    dname = script.customer_name if shot.speaker == "customer" else script.expert_name
+                    g_wav, g_txt = _pick_guest_voice(voices_dir, script.episode_id, shot.speaker, vis, vdesc, dname)
+                    if g_wav is not None:
+                        ref_wav, ref_text = g_wav, g_txt
                 drama_takes.append(
                     {
                         "text": shot.dialogue,

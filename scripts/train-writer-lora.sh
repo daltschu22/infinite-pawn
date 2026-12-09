@@ -65,13 +65,18 @@ mkdir -p "\$WORK" "\$OUT"
 
 if [ ! -x "\$VENV/bin/python" ]; then
   echo "==> Creating isolated writer-training venv at \$VENV (inheriting Spark CUDA PyTorch)..."
-  # Reuse Spark's CUDA-13 Blackwell PyTorch from Studio venv if available so we never reinstall CPU torch
   BASE_PY="/opt/imagination-studio/runtime/venv/bin/python"
   if [ -x "\$BASE_PY" ]; then
     "\$BASE_PY" -m venv --system-site-packages "\$VENV"
   else
     python3 -m venv "\$VENV"
   fi
+fi
+
+STUDIO_SP="/opt/imagination-studio/runtime/venv/lib/python3.12/site-packages"
+if [ -d "\$STUDIO_SP" ]; then
+  VENV_SP=\$("\$VENV/bin/python" -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+  echo "\$STUDIO_SP" > "\$VENV_SP/studio_inherit.pth"
 fi
 
 echo "==> Ensuring peft, trl, datasets, accelerate are installed in \$VENV..."
