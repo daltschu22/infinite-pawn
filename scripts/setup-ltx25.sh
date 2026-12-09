@@ -34,28 +34,30 @@ hf download Lightricks/LTX-2.5 \
   model_patches/ltx-2.5-duration-head-bf16.safetensors \
   --local-dir "$STAGE"
 
-# Create fp32 copy of the 348 MB audio VAE so ComfyUI's float32 mel_spec matches conv_in weight dtype cleanly
-FP32_AVAE="$STAGE/vae/ltx-2.5-audio-vae-fp32.safetensors"
-if [ ! -f "$FP32_AVAE" ]; then
-  echo "==> Converting LTX-2.5 audio VAE bf16 -> fp32 for ComfyUI LTXVAudioVAEEncode compatibility..."
-  PY_BIN="/opt/imagination-studio/runtime/venv/bin/python"
-  [ -x "$PY_BIN" ] || PY_BIN="python3"
-  "$PY_BIN" -c '
-import json, torch
-from safetensors import safe_open
-from safetensors.torch import save_file
-src = "'"$STAGE/vae/ltx-2.5-audio-vae-bf16.safetensors"'"
-dst = "'"$FP32_AVAE"'"
-tensors = {}
-with safe_open(src, framework="pt", device="cpu") as f:
-    meta = f.metadata() or {}
-    for k in f.keys():
-        t = f.get_tensor(k)
-        tensors[k] = t.float() if t.is_floating_point() else t
-save_file(tensors, dst, metadata=meta)
-print("Wrote fp32 audio VAE:", dst)
-'
-fi
+# Install tiny reproducible ComfyUI custom-node patch so LTX-2.5 AudioVAE casts float32 mel_spec to bf16 autoencoder dtype
+FIX_NODE="$COMFY_DATA/custom_nodes/infinite_pawn_ltx_audio_fix"
+mkdir -p "$FIX_NODE"
+cat <<'__PY_LTX_FIX__' > "$FIX_NODE/__init__.py"
+"""Cast LTX-2.5 AudioVAE mel_spec to the autoencoder's parameter dtype (fixes float32 vs bf16 on Blackwell)."""
+try:
+    from comfy.ldm.lightricks.vae.causal_audio_autoencoder import CausalAudioAutoencoder as _CAA
+
+    if not getattr(_CAA.encode, "_ipawn_dtype_patched", False):
+        _orig_encode = _CAA.encode
+
+        def _patched_encode(self, x):
+            target_dtype = next(self.parameters()).dtype
+            return _orig_encode(self, x.to(dtype=target_dtype))
+
+        _patched_encode._ipawn_dtype_patched = True
+        _CAA.encode = _patched_encode
+        print("[infinite_pawn_ltx_audio_fix] Patched CausalAudioAutoencoder.encode mel_spec dtype cast")
+except Exception as _exc:
+    print(f"[infinite_pawn_ltx_audio_fix] Skipped patch: {_exc}")
+
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
+__PY_LTX_FIX__
 
 # Use RELATIVE symlinks so they resolve identically both on host and inside spark-comfyui Docker (/opt/ComfyUI/models)
 ln -sf "../_ltx25_stage/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors" "$MODELS/diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors"
@@ -63,7 +65,6 @@ ln -sf "../_ltx25_stage/diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4
 ln -sf "../_ltx25_stage/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors" "$MODELS/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
 ln -sf "../_ltx25_stage/vae/ltx-2.5-video-vae-bf16.safetensors" "$MODELS/vae/ltx-2.5-video-vae-bf16.safetensors"
 ln -sf "../_ltx25_stage/vae/ltx-2.5-audio-vae-bf16.safetensors" "$MODELS/vae/ltx-2.5-audio-vae-bf16.safetensors"
-ln -sf "../_ltx25_stage/vae/ltx-2.5-audio-vae-fp32.safetensors" "$MODELS/vae/ltx-2.5-audio-vae-fp32.safetensors"
 ln -sf "../_ltx25_stage/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors" "$MODELS/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
 ln -sf "../_ltx25_stage/model_patches/ltx-2.5-duration-head-bf16.safetensors" "$MODELS/model_patches/ltx-2.5-duration-head-bf16.safetensors"
 
