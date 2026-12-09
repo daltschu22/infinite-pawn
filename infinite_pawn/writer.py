@@ -38,8 +38,8 @@ Describe concrete, filmable visual details (facial expressions, hand gestures, t
 Return ONLY valid JSON matching the exact schema requested. No markdown fences, no commentary."""
 
 
-# Eight distinct real-Pawn-Stars episode structures spanning 4 to 10 shots (~30s snappy vignettes to ~85s deep deals)
-EPISODE_ARCHETYPES: list[dict[str, Any]] = [
+# Short episode archetypes (4 to 10 shots, ~30s–85s) — selectable via PAWN_EPISODE_LENGTH=short
+EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
     {
         "id": "instant_fake_pass",
         "weight": 11,
@@ -162,6 +162,159 @@ EPISODE_ARCHETYPES: list[dict[str, Any]] = [
     },
 ]
 
+# Full TV-length episode archetypes (15 to 18 shots, ~2–2.5 minutes) — default via PAWN_EPISODE_LENGTH=full
+EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
+    {
+        "id": "classic_expert_full",
+        "weight": 24,
+        "uses_expert": True,
+        "description": "FULL 2.5-MINUTE FEATURE EXPERT DEAL (18 shots, ~2m20s). Full walk-in, backstory, banter, expert authentication + valuation, and genuine 3-round counter haggling with confessionals.",
+        "beats": [
+            ("walk_in", "customer", "Customer sets the high-stakes historical item on the counter, introduces it, and names their ambitious asking price."),
+            ("customer_confessional", "customer", "Customer shares where they got the piece and what they plan to do with the cash."),
+            ("brick_history", "brick", "Brick inspects construction details closely, asks a sharp provenance question, and drops real historical context."),
+            ("customer_story", "customer", "Customer answers Brick's question about how it was stored, passed down, or discovered."),
+            ("chumbo_banter", "chumbo", "Chumbo leans over the counter, admires the piece, and drops a deadpan goofy observation."),
+            ("call_buddy", "brick", "Brick says he needs a specialist to verify authenticity and real market value before talking numbers."),
+            ("brick_confessional", "brick", "Brick confessional explaining the risk on an item like this and why calling his buddy is make-or-break."),
+            ("expert_inspect", "expert", "Expert arrives at the counter, inspects hallmarks, wear, and materials closely."),
+            ("expert_history", "expert", "Expert explains the fascinating historical significance and points out concrete authenticity clues (or red flags)."),
+            ("expert_appraisal", "expert", "Expert delivers an honest retail/auction valuation range and leaves them to hash out a deal."),
+            ("customer_react_confessional", "customer", "Customer confessional reacting to the expert's appraisal and recalibrating what they'll accept."),
+            ("haggle_open", "brick", "Brick asks what they want now, then drops his classic lowball opening offer citing margin and overhead."),
+            ("customer_counter", "customer", "Customer cites the expert's valuation and pushes back with a firm counter-offer."),
+            ("brick_pushback", "brick", "Brick raises his offer modestly, explaining auction fees and how long it could sit in the display case."),
+            ("customer_counter_2", "customer", "Customer hesitates, counters lower, and tries to get Brick to meet them partway."),
+            ("brick_confessional_2", "brick", "Quick tense confessional weighing whether to stretch a little further or let it walk."),
+            ("haggle_close", "brick", "Brick delivers his firm 'best I can do' final cash number and shakes hands (or passes)."),
+            ("exit_interview", "customer", "Customer outside in the sunny Vegas parking lot reflects on the appraisal and deal outcome."),
+        ],
+    },
+    {
+        "id": "counter_haggle_full",
+        "weight": 20,
+        "uses_expert": False,
+        "description": "FULL 2-MINUTE MULTI-ROUND COUNTER HAGGLE (16 shots, ~2m05s). NO EXPERT. Brick knows the history cold, Pops & Chumbo chime in, and the negotiation goes four real rounds across the glass counter.",
+        "beats": [
+            ("walk_in", "customer", "Customer sets the vintage piece on the glass counter, explains what it is, and names their asking price."),
+            ("customer_confessional", "customer", "Customer confessional sharing the backstory and what number they really hope to walk out with."),
+            ("brick_history", "brick", "Brick inspects the item closely and drops specific, genuinely interesting historical facts himself."),
+            ("customer_story", "customer", "Customer fills in extra details about condition, original parts, or provenance."),
+            ("pops_intervenes", "pops", "Pops strolls up behind the counter, looks it over, and gives a dry, blunt reality check."),
+            ("brick_confessional", "brick", "Brick confessional weighing collector demand versus restoration and shelf time."),
+            ("haggle_open", "brick", "Brick makes his realistic lowball opening cash offer."),
+            ("customer_counter", "customer", "Customer pushes back firmly across the counter with a counter-offer."),
+            ("pops_confessional", "pops", "Pops confessional grumbling deadpan about tough negotiators or shop overhead."),
+            ("brick_pushback", "brick", "Brick inches up modestly and explains why he can't pay retail."),
+            ("customer_counter_2", "customer", "Customer drops slightly again and asks Brick to meet in the middle."),
+            ("chumbo_banter", "chumbo", "Chumbo chimes in behind the counter with funny side commentary that earns a glare from Brick."),
+            ("brick_pushback_2", "brick", "Brick holds tight or bumps his number one last time with a pragmatic explanation."),
+            ("customer_final", "customer", "Customer thinks it over across the counter and either accepts the deal or decides to keep it."),
+            ("haggle_close", "brick", "Brick seals the handshake and tells Chumbo to write up the paperwork (or wishes them luck)."),
+            ("exit_interview", "customer", "Customer outside in the sunny Vegas parking lot reacts to the final outcome."),
+        ],
+    },
+    {
+        "id": "test_drive_demo_full",
+        "weight": 16,
+        "uses_expert": False,
+        "description": "FULL 2.2-MINUTE LIVE-DEMO SEGMENT (17 shots, ~2m15s). Functional vintage gadget, instrument, or mechanical curiosity — Brick insists on testing it live with Chumbo before multi-round haggling.",
+        "beats": [
+            ("walk_in", "customer", "Customer puts the functional vintage machine/instrument/gadget on the counter and names their asking price."),
+            ("customer_confessional", "customer", "Customer confessional bragging about how rare it is and swearing it still works great."),
+            ("brick_history", "brick", "Brick inspects the build quality and explains the cool engineering history behind it."),
+            ("customer_story", "customer", "Customer explains how they acquired it and what still works."),
+            ("brick_test_call", "brick", "Brick refuses to talk numbers until they actually fire it up and test it live right now."),
+            ("chumbo_confessional", "chumbo", "Chumbo confessional thrilled to test it out and hoping he doesn't accidentally break it."),
+            ("live_demo", "chumbo", "Chumbo eagerly operates or demonstrates the vintage item at the counter with deadpan enthusiasm."),
+            ("live_demo_react", "brick", "Brick reacts to how the live test went — impressed or spotting a quirk that affects value."),
+            ("pops_intervenes", "pops", "Pops walks over grumbling about Chumbo messing with pricey merchandise."),
+            ("brick_confessional", "brick", "Brick confessional factoring the working demo into his cash offer."),
+            ("haggle_open", "brick", "Brick throws out his opening cash offer now that he's seen it work."),
+            ("customer_counter", "customer", "Customer points out it passed the live test and counters high."),
+            ("brick_pushback", "brick", "Brick comes up slightly while citing repair/resale risk."),
+            ("customer_counter_2", "customer", "Customer makes one last compromise counter-offer."),
+            ("haggle_close", "brick", "Brick lands on his final 'best I can do' cash offer across the counter."),
+            ("chumbo_confessional_2", "chumbo", "Chumbo wrap-up confessional joking about wanting to keep it for himself."),
+            ("exit_interview", "customer", "Customer outside in the Vegas parking lot sums up the demo and deal."),
+        ],
+    },
+    {
+        "id": "chumbo_solo_chaos_full",
+        "weight": 15,
+        "uses_expert": False,
+        "description": "FULL 2-MINUTE CHUMBO COUNTER CHAOS (16 shots, ~2m05s). Chumbo works the counter solo, gets way too hyped, Pops shuts it down, and Brick takes over a full haggle.",
+        "beats": [
+            ("walk_in", "customer", "Customer brings an eye-catching item up to Chumbo solo at the counter with a steep asking price."),
+            ("customer_confessional", "customer", "Customer confessional hoping dealing with Chumbo means getting top dollar."),
+            ("chumbo_hype", "chumbo", "Chumbo geeks out over the piece and drops a funny, half-baked historical take."),
+            ("customer_story", "customer", "Customer plays along and talks up how rare and collectible it is."),
+            ("chumbo_confessional", "chumbo", "Chumbo confessional deadpan insisting he knows exactly what he's doing behind the counter."),
+            ("pops_intervenes", "pops", "Pops walks up behind Chumbo, glares at him, and bluntly shuts down the hype."),
+            ("pops_confessional", "pops", "Pops confessional grumbling that leaving Chumbo at the counter costs the shop money every week."),
+            ("brick_history", "brick", "Brick strolls over, actually examines the piece properly, and gives real factual history."),
+            ("haggle_open", "brick", "Brick takes over negotiations and drops a realistic opening offer."),
+            ("customer_counter", "customer", "Customer glances at Chumbo and pushes back with a higher counter-offer."),
+            ("chumbo_banter", "chumbo", "Chumbo chimes in with goofy support that accidentally blows Brick's poker face."),
+            ("brick_pushback", "brick", "Brick tells Chumbo to zip it and raises his offer modestly."),
+            ("customer_counter_2", "customer", "Customer tries one more nudge to bump Brick up."),
+            ("haggle_close", "brick", "Brick drops his firm final cash number — take it or leave it."),
+            ("customer_final", "customer", "Customer makes the final call across the counter (shakes hands or packs up)."),
+            ("exit_interview", "customer", "Customer in the sunny Vegas parking lot laughs about negotiating with the whole crew."),
+        ],
+    },
+    {
+        "id": "three_way_family_showdown_full",
+        "weight": 13,
+        "uses_expert": False,
+        "description": "FULL 2-MINUTE FAMILY SHOWDOWN (16 shots, ~2m05s). Pops genuinely loves a classic piece from his era, Chumbo hypes it, Brick defends the budget, and everyone clashes during the haggle.",
+        "beats": [
+            ("walk_in", "customer", "Customer brings a classic vintage artifact to the counter and states a steep asking price."),
+            ("customer_confessional", "customer", "Customer confessional sharing its history and hoping the shop recognizes its rarity."),
+            ("pops_nostalgia", "pops", "Pops lights up slightly behind the counter, reminiscing deadpan about seeing one back in his day."),
+            ("chumbo_hype", "chumbo", "Chumbo loves how cool it looks and pitches putting it right in the front showcase."),
+            ("brick_history", "brick", "Brick drops sharp historical context and brings sober market reality to the counter."),
+            ("pops_confessional", "pops", "Pops confessional grumbling that nobody builds real craftsmanship anymore."),
+            ("customer_story", "customer", "Customer sees Pops loves it and leans into the piece's condition and provenance."),
+            ("brick_confessional", "brick", "Brick confessional joking that Pops wants it, Chumbo wants it, and Brick is the one writing the check."),
+            ("haggle_open", "pops", "Pops gruffly drops a no-nonsense opening cash offer."),
+            ("customer_counter", "customer", "Customer holds firm knowing the shop really wants it."),
+            ("brick_pushback", "brick", "Brick steps in with a realistic counter-offer citing resale margin."),
+            ("customer_counter_2", "customer", "Customer comes down slightly for a final ask."),
+            ("pops_intervenes", "pops", "Pops tells Brick bluntly to quit penny-pinching and buy it before it walks out the door."),
+            ("haggle_close", "brick", "Brick shakes his head with a smirk and delivers the final deal-sealing number."),
+            ("customer_final", "customer", "Customer reacts across the counter — closes the deal or politely walks."),
+            ("exit_interview", "customer", "Customer outside in the Vegas parking lot reflects on haggling with three generations."),
+        ],
+    },
+    {
+        "id": "pawn_loan_full",
+        "weight": 12,
+        "uses_expert": False,
+        "description": "FULL 2-MINUTE VEGAS PAWN LOAN (15 shots, ~1m55s). Customer does NOT want to sell — they want a short-term collateral pawn loan on a prized piece and negotiate hard on loan terms.",
+        "beats": [
+            ("walk_in", "customer", "Customer sets a prized heirloom on the counter and says they want a short-term pawn loan, not to sell."),
+            ("customer_confessional", "customer", "Customer explains why they need quick Vegas cash tonight and swear they're coming back for it."),
+            ("brick_history", "brick", "Brick examines authenticity and craftsmanship, noting what it's worth if they default."),
+            ("customer_story", "customer", "Customer shares the sentimental story and why it means too much to ever sell outright."),
+            ("chumbo_banter", "chumbo", "Chumbo admires the item respectfully and cracks a light Las Vegas joke."),
+            ("brick_confessional", "brick", "Brick confessional explaining pawn-loan economics and why collateral has to stay conservative."),
+            ("haggle_open", "brick", "Brick offers a conservative collateral loan amount lower than what the customer asked."),
+            ("customer_counter", "customer", "Customer pushes back explaining the exact amount they need tonight."),
+            ("pops_intervenes", "pops", "Pops chimes in dryly on whether customers actually come back to redeem their loans."),
+            ("brick_pushback", "brick", "Brick bumps the loan offer modestly and explains the pickup window."),
+            ("customer_counter_2", "customer", "Customer tries one last nudge to hit their target loan number."),
+            ("brick_confessional_2", "brick", "Brick quick confessional deciding if the piece is strong enough collateral to stretch."),
+            ("haggle_close", "brick", "Brick delivers his final collateral loan offer across the counter."),
+            ("customer_final", "customer", "Customer agrees to the loan terms (or decides not to risk pawning it)."),
+            ("exit_interview", "customer", "Customer in the Vegas parking lot reacts walking out with loan cash or keeping the heirloom."),
+        ],
+    },
+]
+
+# Backward-compatible default export combining both sets
+EPISODE_ARCHETYPES: list[dict[str, Any]] = EPISODE_ARCHETYPES_SHORT + EPISODE_ARCHETYPES_FULL
+
 ITEM_CATEGORIES = [
     "rare Cold War or Space Race engineering gadget, flight instrument, or scientific tool",
     "golden-era 1950s–1980s Las Vegas casino, lounge, neon, or Rat Pack memorabilia",
@@ -222,13 +375,21 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(cleaned[start : end + 1])
 
 
-def _choose_archetype(archetype_id: str | None = None) -> dict[str, Any]:
+def _choose_archetype(archetype_id: str | None = None, episode_length: str = "full") -> dict[str, Any]:
+    all_archs = EPISODE_ARCHETYPES_FULL + EPISODE_ARCHETYPES_SHORT
     if archetype_id:
-        for arch in EPISODE_ARCHETYPES:
+        for arch in all_archs:
             if arch["id"] == archetype_id:
                 return arch
-    weights = [a["weight"] for a in EPISODE_ARCHETYPES]
-    return random.choices(EPISODE_ARCHETYPES, weights=weights, k=1)[0]
+    mode = (episode_length or "full").strip().lower()
+    if mode == "short":
+        pool = EPISODE_ARCHETYPES_SHORT
+    elif mode == "mixed":
+        pool = all_archs
+    else:
+        pool = EPISODE_ARCHETYPES_FULL
+    weights = [a["weight"] for a in pool]
+    return random.choices(pool, weights=weights, k=1)[0]
 
 
 class EpisodeWriter:
@@ -255,7 +416,7 @@ class EpisodeWriter:
         ledger_block = "\n".join(f"- {name}" for name in ledger_items[:8]) or "(shelf is empty)"
 
         is_instant_pass = archetype["id"] == "instant_fake_pass"
-        is_pawn_loan = (archetype["id"] == "pawn_loan_rush") or ((not is_instant_pass) and random.random() < 0.12)
+        is_pawn_loan = archetype["id"].startswith("pawn_loan") or ((not is_instant_pass) and random.random() < 0.12)
         authentic_find = (not is_instant_pass) and random.random() < 0.55
         deal_closes = False if is_instant_pass else (random.random() < 0.68)
 
@@ -610,6 +771,105 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 "chyron_badge": "DEAL!" if deal_closed else "NO DEAL",
                 "sting_before": "blues_short",
             },
+            "customer_story": {
+                "set_name": "counter_wide",
+                "cast_refs": ["customer"],
+                "include_item": True,
+                "chyron_title": customer_name.upper(),
+                "chyron_subtitle": f"ASKING {_format_money(asking)}",
+                "chyron_badge": "BACKSTORY",
+                "sting_before": "",
+            },
+            "customer_react_confessional": {
+                "set_name": "confessional",
+                "cast_refs": ["customer"],
+                "include_item": False,
+                "chyron_title": customer_name.upper(),
+                "chyron_subtitle": customer_occ.upper()[:62],
+                "chyron_badge": "",
+                "sting_before": "",
+            },
+            "chumbo_banter": {
+                "set_name": "counter_wide",
+                "cast_refs": ["chumbo", "brick"],
+                "include_item": True,
+                "chyron_title": cast["chumbo"]["name"].upper(),
+                "chyron_subtitle": cast["chumbo"]["chyron_title"],
+                "chyron_badge": "",
+                "sting_before": "",
+            },
+            "chumbo_confessional_2": {
+                "set_name": "confessional",
+                "cast_refs": ["chumbo"],
+                "include_item": False,
+                "chyron_title": cast["chumbo"]["name"].upper(),
+                "chyron_subtitle": cast["chumbo"]["chyron_title"],
+                "chyron_badge": "",
+                "sting_before": "",
+            },
+            "expert_history": {
+                "set_name": "counter_wide",
+                "cast_refs": ["expert"],
+                "include_item": True,
+                "chyron_title": (expert_name or "SPECIALIST APPRAISER").upper(),
+                "chyron_subtitle": (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62],
+                "chyron_badge": "HISTORY",
+                "sting_before": "",
+            },
+            "live_demo_react": {
+                "set_name": "counter_wide",
+                "cast_refs": ["brick", "chumbo"],
+                "include_item": True,
+                "chyron_title": cast["brick"]["name"].upper(),
+                "chyron_subtitle": "TEST VERDICT",
+                "chyron_badge": "",
+                "sting_before": "",
+            },
+            "brick_confessional_2": {
+                "set_name": "confessional",
+                "cast_refs": ["brick"],
+                "include_item": False,
+                "chyron_title": cast["brick"]["name"].upper(),
+                "chyron_subtitle": cast["brick"]["chyron_title"],
+                "chyron_badge": "",
+                "sting_before": "",
+            },
+            "brick_pushback": {
+                "set_name": "counter_wide",
+                "cast_refs": ["brick"],
+                "include_item": True,
+                "chyron_title": cast["brick"]["name"].upper(),
+                "chyron_subtitle": f"ASKING {_format_money(asking)}",
+                "chyron_badge": "HAGGLING",
+                "sting_before": "",
+            },
+            "brick_pushback_2": {
+                "set_name": "counter_wide",
+                "cast_refs": ["brick"],
+                "include_item": True,
+                "chyron_title": cast["brick"]["name"].upper(),
+                "chyron_subtitle": f"ASKING {_format_money(asking)}",
+                "chyron_badge": "COUNTER-OFFER",
+                "sting_before": "",
+            },
+            "customer_counter_2": {
+                "set_name": "counter_wide",
+                "cast_refs": ["customer"],
+                "include_item": True,
+                "chyron_title": customer_name.upper(),
+                "chyron_subtitle": "MEETING IN THE MIDDLE?",
+                "chyron_badge": "COUNTER-OFFER",
+                "sting_before": "",
+            },
+            "customer_final": {
+                "set_name": "counter_wide",
+                "cast_refs": ["customer"],
+                "include_item": True,
+                "chyron_title": customer_name.upper(),
+                "chyron_subtitle": "DECISION TIME",
+                "chyron_badge": "DEAL!" if deal_closed else "NO DEAL",
+                "sting_before": "",
+            },
             "exit_interview": {
                 "set_name": "parking_lot",
                 "cast_refs": ["customer"],
@@ -815,7 +1075,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 {"role": "user", "content": doctor_user},
             ],
             "temperature": 0.55,
-            "max_tokens": 1400,
+            "max_tokens": 3200,
             "reasoning_effort": "low",
         }
         try:
@@ -858,7 +1118,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         allow_fallback: bool = True,
     ) -> EpisodeScript:
         """Generate a full structured episode script via the configured OpenAI-compatible LLM."""
-        archetype = _choose_archetype(archetype_id)
+        archetype = _choose_archetype(archetype_id, episode_length=self.settings.episode_length)
         user_prompt = self._build_user_prompt(
             archetype=archetype,
             recent_items=recent_items or [],
@@ -879,7 +1139,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.82,
-            "max_tokens": 3000,
+            "max_tokens": 5500,
             "response_format": {"type": "json_object"},
             "reasoning_effort": "low",
         }

@@ -73,7 +73,7 @@ def chat_completions(req: ChatReq):
     with torch.no_grad():
         out = model.generate(
             **inputs,
-            max_new_tokens=min(3200, int(req.max_tokens)),
+            max_new_tokens=min(6000, int(req.max_tokens)),
             temperature=temp,
             top_p=float(req.top_p),
             do_sample=temp > 0.05,

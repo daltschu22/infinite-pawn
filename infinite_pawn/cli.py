@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     p_write.add_argument("--item", default="", help="Optional specific absurd item premise.")
     p_write.add_argument("--asking", type=int, default=0, help="Optional asking price for --item.")
     p_write.add_argument("--by", default="", help="Submitted-by credit.")
+    p_write.add_argument("--length", choices=("full", "short", "mixed"), default="", help="Override PAWN_EPISODE_LENGTH (full=2-2.5m, short=30-85s, mixed).")
     p_write.add_argument("--no-fallback", action="store_true", help="Fail instead of falling back if LLM is unreachable.")
 
     p_render = sub.add_parser("render", help="Render one scripted episode (or the next queued one) into broadcast MP4.")
@@ -60,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     p_prod.add_argument("--buffer", type=int, default=5, help="Target scripted episode backlog.")
     p_prod.add_argument("--sleep", type=float, default=20.0, help="Idle poll interval in seconds.")
     p_prod.add_argument("--max", type=int, default=0, help="Stop after N episodes (0 = infinite).")
+    p_prod.add_argument("--length", choices=("full", "short", "mixed"), default="", help="Override PAWN_EPISODE_LENGTH (full=2-2.5m, short=30-85s, mixed).")
 
     p_serve = sub.add_parser("serve", help="Start the 24/7 Web TV channel, submission UI, and MPEG-TS stream.")
     p_serve.add_argument("--host", default="", help="Bind host (defaults to PAWN_HOST).")
@@ -155,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "write":
+        if args.length:
+            settings.episode_length = args.length
         producer = EndlessProducer(settings, bible, store)
         priority_sub_id: int | None = None
         if args.item:
@@ -185,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "produce":
+        if args.length:
+            settings.episode_length = args.length
         producer = EndlessProducer(settings, bible, store)
         producer.run_forever(script_buffer=args.buffer, idle_sleep_sec=args.sleep, max_episodes=args.max)
         return 0

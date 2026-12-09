@@ -619,7 +619,7 @@ class EpisodeCompositor:
             ]
             subprocess.run(cmd, check=True)
             segments.append(out_seg)
-            if fact_card_mp4 and not fact_inserted and shot.index == min(3, max(2, len(script.shots) // 2)):
+            if fact_card_mp4 and not fact_inserted and shot.index == max(2, len(script.shots) // 2):
                 segments.append(fact_card_mp4)
                 fact_inserted = True
 
