@@ -33,17 +33,31 @@ class EndlessProducer:
         self.compositor = EpisodeCompositor(settings, bible)
         self.spark_mode = SparkModeClient(settings.spark_mode_url)
 
-    def write_batch(self, count: int = 3, *, allow_fallback: bool = True) -> list[EpisodeScript]:
-        """Write `count` new episodes, prioritizing any pending viewer item submissions first."""
+    def write_batch(
+        self,
+        count: int = 3,
+        *,
+        allow_fallback: bool = True,
+        priority_submission_id: int | None = None,
+    ) -> list[EpisodeScript]:
+        """Write `count` new episodes, prioritizing `priority_submission_id` or oldest pending viewer submission."""
         if self.spark_mode.configured and self.settings.spark_auto_switch:
             log.info("Switching Spark to LLM mode (%s) for script batching", self.settings.spark_llm_mode)
             self.spark_mode.switch_to(self.settings.spark_llm_mode)
 
         written: list[EpisodeScript] = []
+        pending_priority = priority_submission_id
         for _ in range(count):
             recent = self.store.recent_item_names(limit=40)
             ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
-            sub = self.store.next_pending_submission()
+            sub = None
+            if pending_priority is not None:
+                cand = self.store.get_submission(pending_priority)
+                if cand and cand.status == "pending":
+                    sub = cand
+                pending_priority = None
+            if sub is None:
+                sub = self.store.next_pending_submission()
             if sub:
                 log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
                 script = self.writer.write_episode(
@@ -102,6 +116,16 @@ class EndlessProducer:
             self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
             raise
 
+    def _spark_mode_ready(self, target_mode: str) -> tuple[bool, str]:
+        """Check Spark mode safely without letting a transient outage crash the 24/7 loop."""
+        try:
+            ready = self.spark_mode.is_ready(target_mode)
+            cur = self.spark_mode.current_mode()
+            return ready, cur
+        except Exception as exc:
+            log.warning("Spark mode status check failed (will retry): %s", exc)
+            return False, "unreachable"
+
     def run_forever(
         self,
         *,
@@ -124,11 +148,10 @@ class EndlessProducer:
 
             # Top up scripts when queue is low or a viewer submitted a fresh item
             if queued_scripts < 2 or has_submission:
-                can_llm = (
-                    not self.spark_mode.configured
-                    or self.settings.spark_auto_switch
-                    or self.spark_mode.is_ready(self.settings.spark_llm_mode)
-                )
+                if not self.spark_mode.configured or self.settings.spark_auto_switch:
+                    can_llm = True
+                else:
+                    can_llm, _ = self._spark_mode_ready(self.settings.spark_llm_mode)
                 if can_llm:
                     needed = max(1, script_buffer - queued_scripts)
                     try:
@@ -137,24 +160,27 @@ class EndlessProducer:
                         log.exception("Error while writing script batch")
                 elif queued_scripts == 0:
                     log.info("No scripted episodes and Spark not in LLM mode; seeding one fallback script")
-                    self.write_batch(count=1, allow_fallback=True)
-
-            # Render next queued episode when GPU video mode is available
-            nxt = self.store.next_unrendered_episode()
-            if nxt is None:
-                time.sleep(idle_sleep_sec)
-                continue
+                    try:
+                        self.write_batch(count=1, allow_fallback=True)
+                    except Exception:
+                        log.exception("Error while seeding fallback script")
 
             if self.spark_mode.configured and not self.settings.spark_auto_switch:
-                if not self.spark_mode.is_ready(self.settings.spark_video_mode):
+                vid_ready, cur_mode = self._spark_mode_ready(self.settings.spark_video_mode)
+                if not vid_ready:
                     log.info(
-                        "Paused rendering [%s]: Spark is in '%s' mode (waiting for '%s'). Existing catalog keeps looping!",
-                        nxt.episode_id,
-                        self.spark_mode.current_mode(),
+                        "Paused rendering: Spark is in '%s' mode (waiting for '%s'). Existing catalog keeps looping!",
+                        cur_mode,
                         self.settings.spark_video_mode,
                     )
                     time.sleep(idle_sleep_sec)
                     continue
+
+            # Atomically claim the next scripted episode so concurrent workers never render the same episode
+            nxt = self.store.claim_next_scripted_episode()
+            if nxt is None:
+                time.sleep(idle_sleep_sec)
+                continue
 
             try:
                 self.render_episode(nxt.episode_id, skip_existing=True)

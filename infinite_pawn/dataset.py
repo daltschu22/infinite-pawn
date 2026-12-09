@@ -162,20 +162,29 @@ def _normalize_speaker(raw: str) -> str:
 
 
 def _dialogue_in_window(cues: list[CaptionCue], start: float, end: float) -> tuple[str, str]:
-    """Return (dominant_speaker, spoken_text) overlapping [start, end]."""
+    """Return (single_speaker, spoken_text) overlapping [start, end], rejecting multi-speaker exchanges."""
     matched = [c for c in cues if c.end > start + 0.2 and c.start < end - 0.2]
     if not matched:
         return "", ""
-    counts: dict[str, int] = {}
+    distinct_speakers: set[str] = set()
     parts: list[str] = []
     for c in matched:
+        # Reject inline turn switches inside a caption cue (e.g., "Yes. - No way.")
+        if " - " in c.text or c.text.startswith("- "):
+            return "", ""
         sp = _normalize_speaker(c.speaker)
-        counts[sp] = counts.get(sp, 0) + 1
+        if sp == "voiceover":
+            return "voiceover", ""
+        distinct_speakers.add(sp)
         parts.append(c.text)
-    # Require single dominant speaker for clean voice+face training clips
-    if "voiceover" in counts:
-        return "voiceover", ""
-    dominant = max(counts.items(), key=lambda kv: kv[1])[0]
+    # Reject any 2+ speaker exchange so we never flatten a conversation into one person's caption
+    if len(distinct_speakers) != 1:
+        return "", ""
+    # Also reject consecutive explicit-speaker turns where speaker tags reset mid-window
+    explicit_tags = {c.speaker.lower().strip() for c in matched if c.explicit_speaker and c.speaker.strip()}
+    if len(explicit_tags) > 1:
+        return "", ""
+    dominant = next(iter(distinct_speakers))
     text = re.sub(r"\s+", " ", " ".join(parts)).strip()
     return dominant, text
 
@@ -468,7 +477,8 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
         headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
     for item in manifest["items"]:
-        if item.get("captioned_by_vlm"):
+        # Never resurrect clips already rejected (e.g. motion-rejected static trivia cards)
+        if item.get("captioned_by_vlm") or item.get("keep") is False:
             continue
         frame_path = dataset_dir / item["frame"]
         if not frame_path.is_file():
@@ -724,8 +734,8 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
             except Exception as exc:
                 log.warning("VLM ref check failed for %s: %s", cand.name, exc)
 
+        canonical = stills_dir / f"{sp}.jpg"
         if best_path and best_score >= 7:
-            canonical = stills_dir / f"{sp}.jpg"
             canonical.write_bytes(best_path.read_bytes())
             chosen[sp] = str(canonical)
             log.info(
@@ -737,5 +747,7 @@ def verify_cast_refs_with_vlm(refs_dir: Path, settings: Settings) -> dict[str, s
                 canonical,
             )
         else:
-            log.warning("No crisp >=7 portrait found for %s (best=%d: %s)", sp, best_score, best_reason)
+            # Remove any stale unverified portrait so rejected candidates are never used for rendering
+            canonical.unlink(missing_ok=True)
+            log.warning("No crisp >=7 portrait found for %s (best=%d: %s); removed unverified %s", sp, best_score, best_reason, canonical)
     return chosen

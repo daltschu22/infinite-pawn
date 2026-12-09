@@ -124,9 +124,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "write":
         producer = EndlessProducer(settings, bible, store)
+        priority_sub_id: int | None = None
         if args.item:
-            store.add_submission(args.item, args.asking or 25000, submitted_by=args.by or "Director")
-        written = producer.write_batch(count=args.count, allow_fallback=not args.no_fallback)
+            sub = store.add_submission(args.item, args.asking or 25000, submitted_by=args.by or "Director")
+            priority_sub_id = sub.id
+        written = producer.write_batch(
+            count=args.count,
+            allow_fallback=not args.no_fallback,
+            priority_submission_id=priority_sub_id,
+        )
         for ep in written:
             print(f"{ep.episode_id} | {ep.title} | ask=${ep.asking_price:,} offer=${ep.final_offer:,} closed={ep.deal_closed}")
             for s in ep.shots:
@@ -238,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         if not ref_img.is_file():
             print(f"No reference portrait found for {args.speaker} in {stills_dir} or cast/", file=sys.stderr)
             return 1
-        out_mp4 = Path(args.output) if args.output else (settings.data_dir / f"test_shot_{alias}.mp4")
+        out_mp4 = (Path(args.output) if args.output else (settings.data_dir / f"test_shot_{alias}.mp4")).resolve()
         voice_wav = out_mp4.with_suffix(".voice.wav")
         ref_text = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
         audio_s = 5.2
@@ -257,8 +263,9 @@ def main(argv: list[str] | None = None) -> int:
             audio_s = res[0]["audio_s"]
         else:
             voice_wav = ref_wav
-        from .config import nearest_valid_frames
-        frames = nearest_valid_frames(max(90, min(192, int((audio_s + 0.55) * 24))))
+        from .renderer import frames_for_audio_duration
+
+        frames = frames_for_audio_duration(audio_s)
         prompt = (
             f"{(settings.lora_trigger + ', ') if settings.lora_trigger else ''}"
             "Using <Picture 1> as the exact person and Las Vegas pawn shop setting, candid 2010s cable reality TV "

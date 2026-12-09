@@ -79,6 +79,40 @@ def probe_has_audio(video_path: Path) -> bool:
     return bool(res.stdout.strip())
 
 
+def probe_stream_durations(video_path: Path) -> tuple[float, float]:
+    """Return (video_duration_sec, audio_duration_sec) from ffprobe stream headers."""
+    res = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,duration:format=duration",
+            "-of",
+            "json",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(res.stdout)
+    fmt_dur = float(data.get("format", {}).get("duration") or 0.0)
+    v_dur = 0.0
+    a_dur = 0.0
+    for st in data.get("streams") or []:
+        ctype = st.get("codec_type")
+        try:
+            sdur = float(st.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            sdur = 0.0
+        if ctype == "video":
+            v_dur = max(v_dur, sdur or fmt_dur)
+        elif ctype == "audio":
+            a_dur = max(a_dur, sdur or fmt_dur)
+    return v_dur, a_dur
+
+
 def render_chyron_overlay(
     shot: ShotSpec,
     bible: dict[str, Any],
@@ -400,18 +434,26 @@ class EpisodeCompositor:
                 "-vf",
                 f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.25,fade=t=out:st=2.15:d=0.25,format=yuv420p",
                 "-af",
-                "atrim=0:2.4,afade=t=out:st=2.05:d=0.35,aresample=44100,aformat=channel_layouts=stereo",
+                "atrim=0:2.4,afade=t=out:st=2.05:d=0.35,aresample=44100,"
+                "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur=2.400,atrim=0:2.400",
                 "-c:v",
                 "libx264",
                 "-preset",
                 "medium",
                 "-crf",
                 "20",
+                "-r",
+                "24",
                 "-c:a",
                 "aac",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
                 "-b:a",
                 "192k",
-                "-shortest",
+                "-t",
+                "2.400",
                 str(bumper_mp4),
             ],
             check=True,
@@ -442,19 +484,26 @@ class EpisodeCompositor:
                     "-vf",
                     f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st=2.75:d=0.25,format=yuv420p",
                     "-af",
-                    "apad=whole_dur=3.0,aresample=44100,aformat=channel_layouts=stereo,volume=0.55",
+                    "aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                    "volume=0.55,apad=whole_dur=3.000,atrim=0:3.000",
                     "-c:v",
                     "libx264",
                     "-preset",
                     "medium",
                     "-crf",
                     "20",
+                    "-r",
+                    "24",
                     "-c:a",
                     "aac",
+                    "-ar",
+                    "44100",
+                    "-ac",
+                    "2",
                     "-b:a",
                     "192k",
                     "-t",
-                    "3.0",
+                    "3.000",
                     str(fact_card_mp4),
                 ],
                 check=True,
@@ -479,29 +528,35 @@ class EpisodeCompositor:
 
             cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(raw_clip), "-loop", "1", "-t", f"{dur:.3f}", "-i", str(overlay_png)]
 
+            # Note: FFmpeg loudnorm upsamples internally to 192 kHz, so ALWAYS resample & pad AFTER loudnorm/amix
+            # so every concat segment has identical 44.1 kHz stereo audio matching its exact video duration!
+            audio_tail = (
+                f"aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}"
+            )
             if sting_path and sting_path.is_file():
                 cmd += ["-i", str(sting_path)]
                 if has_audio:
                     afilter = (
                         "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
-                        "loudnorm=I=-16:TP=-1.5:LRA=11[speech];"
+                        "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo[speech];"
                         "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
-                        "[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+                        f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
                     )
                 else:
                     afilter = (
                         f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[sil];"
                         "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[sting];"
-                        "[sil][sting]amix=inputs=2:duration=first:normalize=0[aout]"
+                        f"[sil][sting]amix=inputs=2:duration=first:normalize=0,{audio_tail}[aout]"
                     )
             else:
                 if has_audio:
                     afilter = (
                         "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
-                        "loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+                        f"loudnorm=I=-16:TP=-1.5:LRA=11,{audio_tail}[aout]"
                     )
                 else:
-                    afilter = f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[aout]"
+                    afilter = f"anullsrc=r=44100:cl=stereo:d={dur:.3f},{audio_tail}[aout]"
 
             cmd += [
                 "-filter_complex",
@@ -516,8 +571,14 @@ class EpisodeCompositor:
                 "medium",
                 "-crf",
                 "20",
+                "-r",
+                "24",
                 "-c:a",
                 "aac",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
                 "-b:a",
                 "192k",
                 "-t",
@@ -559,6 +620,10 @@ class EpisodeCompositor:
                 "yuv420p",
                 "-c:a",
                 "aac",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
                 "-b:a",
                 "192k",
                 "-movflags",
@@ -568,10 +633,18 @@ class EpisodeCompositor:
             check=True,
         )
 
+        # Verify output video and audio stream durations match (catches dropped/truncated audio tracks!)
+        v_dur, a_dur = probe_stream_durations(final_mp4)
+        if v_dur <= 1.0 or a_dur <= 1.0 or abs(v_dur - a_dur) > 0.6:
+            raise RuntimeError(
+                f"Composed episode {final_mp4} failed A/V integrity check: "
+                f"video={v_dur:.2f}s vs audio={a_dur:.2f}s"
+            )
+
         # 4. Crisp thumbnail (use bumper or first shot keyframe)
         thumb_jpg = ep_dir / "thumbnail.jpg"
         Image.open(bumper_png).convert("RGB").save(thumb_jpg, quality=90)
 
-        total_dur = probe_duration(final_mp4)
-        log.info("[%s] Composed broadcast episode: %s (%.1fs)", script.episode_id, final_mp4, total_dur)
+        total_dur = max(v_dur, a_dur)
+        log.info("[%s] Composed broadcast episode: %s (v=%.2fs, a=%.2fs)", script.episode_id, final_mp4, v_dur, a_dur)
         return final_mp4, thumb_jpg, total_dur

@@ -188,18 +188,19 @@ class EpisodeWriter:
         authentic_find = (not is_instant_pass) and random.random() < 0.55
         deal_closes = False if is_instant_pass else (random.random() < 0.68)
 
+        forced_ask = int(requested_price) if requested_price and int(requested_price) > 0 else None
         if is_instant_pass:
-            sample_ask = random.choice([4500, 12000, 28000, 65000])
-            sample_appraised = random.choice([20, 35, 50])
+            sample_ask = forced_ask or random.choice([4500, 12000, 28000, 65000])
+            sample_appraised = min(sample_ask, random.choice([20, 35, 50]))
             sample_offer = 0
             outcome_hint = "INSTANT PASS: Brick/Pops exposes an unmistakable tell proving it's a modern reproduction. Offer is $0, deal_closed is false."
         elif authentic_find:
-            sample_ask = random.choice([1200, 3500, 6500, 14000, 25000, 48000])
+            sample_ask = forced_ask or random.choice([1200, 3500, 6500, 14000, 25000, 48000])
             if random.random() < 0.2:
-                sample_appraised = int(sample_ask * random.uniform(1.15, 1.8))
+                sample_appraised = max(1, int(sample_ask * random.uniform(1.15, 1.8)))
             else:
-                sample_appraised = int(sample_ask * random.uniform(0.5, 0.95))
-            sample_offer = max(100, int(sample_appraised * random.uniform(0.35, 0.6)))
+                sample_appraised = max(1, int(sample_ask * random.uniform(0.5, 0.95)))
+            sample_offer = max(1, int(sample_appraised * random.uniform(0.35, 0.6)))
             loan_note = " The customer is asking for a short-term PAWN LOAN rather than selling outright." if is_pawn_loan else ""
             outcome_hint = (
                 f"GENUINE RARE FIND: The item IS authentic and historically fascinating (real value around ${_format_money(sample_appraised)[1:]}).{loan_note} "
@@ -207,9 +208,9 @@ class EpisodeWriter:
                 + ("The deal CLOSES after tough haggling." if deal_closes else "The customer WALKS OUT holding firm on their price.")
             )
         else:
-            sample_ask = random.choice([900, 2500, 8000, 19000, 42000])
-            sample_appraised = random.choice([30, 65, 120, 240, 450])
-            sample_offer = max(10, int(sample_appraised * random.uniform(0.25, 0.55)))
+            sample_ask = forced_ask or random.choice([900, 2500, 8000, 19000, 42000])
+            sample_appraised = min(sample_ask, random.choice([30, 65, 120, 240, 450]))
+            sample_offer = max(1, int(sample_appraised * random.uniform(0.25, 0.55)))
             outcome_hint = (
                 f"REALITY CHECK: Interesting backstory, but condition/rarity/market reality puts true value around ${_format_money(sample_appraised)[1:]}. "
                 f"Brick lowballs around ${_format_money(sample_offer)[1:]}. "
@@ -217,7 +218,11 @@ class EpisodeWriter:
             )
 
         if requested_item:
-            price_hint = f" (asking around ${_format_money(requested_price)[1:]})" if requested_price else ""
+            price_hint = (
+                f" with an EXACT asking_price of {_format_money(forced_ask)} (you MUST set asking_price to {forced_ask})"
+                if forced_ask
+                else ""
+            )
             note_hint = f" Viewer backstory hint: {notes}" if notes else ""
             premise_instruction = (
                 f"\nVIEWER SUBMISSION (REQUIRED PREMISE): The customer MUST bring in: "
@@ -309,11 +314,15 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         raw: dict[str, Any],
         *,
         submitted_by: str = "",
+        requested_price: int | None = None,
         episode_id: str | None = None,
     ) -> EpisodeScript:
         cast = self.bible["cast"]
         ep_id = episode_id or f"ep_{uuid.uuid4().hex[:8]}"
-        asking = max(1, int(raw.get("asking_price", 5000)))
+        if requested_price and int(requested_price) > 0:
+            asking = int(requested_price)
+        else:
+            asking = max(1, int(raw.get("asking_price", 5000)))
         appraised = max(0, int(raw.get("appraised_value", 0)))
         final_offer = max(0, int(raw.get("final_offer", 0)))
         deal_closed = bool(raw.get("deal_closed", final_offer > 0))
@@ -709,7 +718,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             raw = _extract_json(content)
             if len(raw.get("shots") or []) < 4:
                 raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
-            return self._hydrate_episode(raw, submitted_by=submitted_by)
+            return self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
         except Exception:
             if not allow_fallback:
                 raise

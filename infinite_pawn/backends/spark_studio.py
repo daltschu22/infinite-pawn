@@ -6,7 +6,9 @@ import json
 import logging
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
+import tempfile
 from typing import Any
 import uuid
 
@@ -89,6 +91,16 @@ class SparkStudioBackend(MediaBackend):
         )
         return local_path
 
+    def _upload_text(self, text: str, filename: str, remote_dir: str) -> str:
+        """Upload untrusted text safely as a file via scp (never interpolated into a shell heredoc!)."""
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=f"_{filename}", delete=False) as tf:
+            tf.write(text)
+            local_tmp = Path(tf.name)
+        try:
+            return self._upload(local_tmp, remote_dir)
+        finally:
+            local_tmp.unlink(missing_ok=True)
+
     def generate_image(
         self,
         prompt: str,
@@ -98,23 +110,23 @@ class SparkStudioBackend(MediaBackend):
         height: int,
         seed: int = 0,
     ) -> Path:
+        output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
         image_model = self.settings.image_model or "flux3k-fast"
         if self.is_remote:
             rdir = f"{self.remote_tmp}/img_{run_id}"
             rout = f"{rdir}/out.png"
-            rprompt = f"{rdir}/prompt.txt"
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
-            script = (
-                f"cat <<'__PAWN_PROMPT__' > {shlex.quote(rprompt)}\n{prompt}\n__PAWN_PROMPT__\n"
-                f"{shlex.quote(self.python_bin)} spark/spark_generate.py image "
-                f"--model {shlex.quote(image_model)} "
-                f"--prompt-file {shlex.quote(rprompt)} "
-                f"--width {int(width)} --height {int(height)} "
-                f"--seed {int(seed)} -o {shlex.quote(rout)}"
-            )
             try:
+                rprompt = self._upload_text(prompt, "prompt.txt", rdir)
+                script = (
+                    f"{shlex.quote(self.python_bin)} spark/spark_generate.py image "
+                    f"--model {shlex.quote(image_model)} "
+                    f"--prompt-file {shlex.quote(rprompt)} "
+                    f"--width {int(width)} --height {int(height)} "
+                    f"--seed {int(seed)} -o {shlex.quote(rout)}"
+                )
                 out = self._run_shell(script, timeout=600)
                 log.info("Generated image %s: %s", output_path.name, out.strip().splitlines()[-1] if out.strip() else "ok")
                 self._download(rout, output_path)
@@ -154,6 +166,8 @@ class SparkStudioBackend(MediaBackend):
         if not reference_images:
             return self.generate_image(prompt, output_path, width=width, height=height, seed=seed)
 
+        output_path = Path(output_path).resolve()
+        resolved_refs = [Path(p).resolve() for p in reference_images]
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
         image_model = self.settings.image_model or "flux3k-fast"
@@ -162,13 +176,15 @@ class SparkStudioBackend(MediaBackend):
             rout = f"{rdir}/out.png"
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
             try:
-                remote_refs = [self._upload(p, rdir) for p in reference_images]
+                remote_refs = [self._upload(p, rdir) for p in resolved_refs]
+                rprompt = self._upload_text(prompt, "prompt.txt", rdir)
                 img_flags = " ".join(f"--image {shlex.quote(rp)}" for rp in remote_refs)
                 script = (
+                    f"PROMPT_TEXT=$(< {shlex.quote(rprompt)})\n"
                     f"{shlex.quote(self.python_bin)} spark/spark_edit.py "
                     f"--model {shlex.quote(image_model)} "
                     f"{img_flags} "
-                    f"--prompt {shlex.quote(prompt)} "
+                    f"--prompt \"$PROMPT_TEXT\" "
                     f"--width {int(width)} --height {int(height)} "
                     f"--seed {int(seed)} -o {shlex.quote(rout)}"
                 )
@@ -183,16 +199,22 @@ class SparkStudioBackend(MediaBackend):
                 )
             return output_path
 
-        img_flags = " ".join(f"--image {shlex.quote(str(p))}" for p in reference_images)
-        script = (
-            f"{shlex.quote(self.python_bin)} spark/spark_edit.py "
-            f"--model {shlex.quote(image_model)} "
-            f"{img_flags} "
-            f"--prompt {shlex.quote(prompt)} "
-            f"--width {int(width)} --height {int(height)} "
-            f"--seed {int(seed)} -o {shlex.quote(str(output_path))}"
-        )
-        self._run_shell(script, timeout=600)
+        prompt_file = output_path.with_suffix(".prompt.txt")
+        prompt_file.write_text(prompt, encoding="utf-8")
+        try:
+            img_flags = " ".join(f"--image {shlex.quote(str(p))}" for p in resolved_refs)
+            script = (
+                f"PROMPT_TEXT=$(< {shlex.quote(str(prompt_file))})\n"
+                f"{shlex.quote(self.python_bin)} spark/spark_edit.py "
+                f"--model {shlex.quote(image_model)} "
+                f"{img_flags} "
+                f"--prompt \"$PROMPT_TEXT\" "
+                f"--width {int(width)} --height {int(height)} "
+                f"--seed {int(seed)} -o {shlex.quote(str(output_path))}"
+            )
+            self._run_shell(script, timeout=600)
+        finally:
+            prompt_file.unlink(missing_ok=True)
         return output_path
 
     def generate_video(
@@ -209,6 +231,10 @@ class SparkStudioBackend(MediaBackend):
         steps: int = 8,
         seed: int = 0,
     ) -> Path:
+        output_path = Path(output_path).resolve()
+        first_frame = Path(first_frame).resolve() if first_frame else None
+        ref_images = [Path(p).resolve() for p in ref_images] if ref_images else None
+        ref_audio = Path(ref_audio).resolve() if ref_audio else None
         output_path.parent.mkdir(parents=True, exist_ok=True)
         valid_frames = nearest_valid_frames(frames)
         run_id = uuid.uuid4().hex[:8]
@@ -244,14 +270,11 @@ class SparkStudioBackend(MediaBackend):
         if self.is_remote:
             rdir = f"{self.remote_tmp}/vid_{run_id}"
             rout = f"{rdir}/out.mp4"
-            rprompt = f"{rdir}/prompt.txt"
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
             try:
+                rprompt = self._upload_text(prompt, "prompt.txt", rdir)
                 flags = _build_flags(rprompt, rout, lambda p: self._upload(p, rdir))
-                script = (
-                    f"cat <<'__PAWN_PROMPT__' > {shlex.quote(rprompt)}\n{prompt}\n__PAWN_PROMPT__\n"
-                    f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
-                )
+                script = f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
                 out = self._run_shell(script, timeout=1800)
                 log.info("Rendered video %s: %s", output_path.name, out.strip().splitlines()[-1] if out.strip() else "ok")
                 self._download(rout, output_path)
@@ -275,6 +298,7 @@ class SparkStudioBackend(MediaBackend):
 
     def generate_music(self, caption: str, output_path: Path, *, seconds: float = 12.0, seed: int = 7) -> Path:
         """Generate authentic Vegas blues-rock bumper music using MiniMax Music 3 on DGX Spark."""
+        output_path = Path(output_path).resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
         if self.is_remote:
@@ -282,9 +306,11 @@ class SparkStudioBackend(MediaBackend):
             rout = f"{rdir}/out.wav"
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
             try:
+                rcaption = self._upload_text(caption, "caption.txt", rdir)
                 script = (
+                    f"CAPTION_TEXT=$(< {shlex.quote(rcaption)})\n"
                     f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
-                    f"--caption {shlex.quote(caption)} --seconds {float(seconds):.1f} "
+                    f"--caption \"$CAPTION_TEXT\" --seconds {float(seconds):.1f} "
                     f"--seed {int(seed)} -o {shlex.quote(rout)}"
                 )
                 self._run_shell(script, timeout=600)
@@ -326,7 +352,7 @@ class SparkStudioBackend(MediaBackend):
         if self.is_remote:
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
         else:
-            local_work = Path(takes[0]["output_path"]).parent / f".drama3_{run_id}"
+            local_work = Path(takes[0]["output_path"]).resolve().parent / f".drama3_{run_id}"
             local_work.mkdir(parents=True, exist_ok=True)
             rdir = str(local_work)
 
@@ -336,7 +362,7 @@ class SparkStudioBackend(MediaBackend):
 
         try:
             for idx, take in enumerate(takes):
-                local_out = Path(take["output_path"])
+                local_out = Path(take["output_path"]).resolve()
                 local_out.parent.mkdir(parents=True, exist_ok=True)
                 target_wav = f"{rdir}/take_{idx:02d}.wav" if self.is_remote else str(local_out)
                 output_pairs.append((target_wav, local_out))
@@ -371,7 +397,8 @@ class SparkStudioBackend(MediaBackend):
 import json, math, os, shutil, struct, subprocess, sys, wave
 
 work_dir = sys.argv[1]
-jobs = json.loads(sys.stdin.read())
+with open(sys.argv[2], "r", encoding="utf-8") as fh:
+    jobs = json.load(fh)
 drama_dir = os.environ.get("PREFIX", "/opt/imagination-studio/runtime") + "/drama3"
 drama_bin = os.environ.get("DRAMA3_CUDA_BIN", drama_dir + "/bin/drama3-generate")
 drama_lib = os.environ.get("DRAMA3_CUDA_LIB", drama_dir + "/lib")
@@ -476,6 +503,12 @@ try:
             else:
                 os.unlink(alt_wav)
 
+        if voiced_end < 1.0:
+            raise RuntimeError(
+                f"Drama 3 take {idx} produced silent/unvoiced audio after {retries} retries "
+                f"(dur={dur:.2f}s, voiced={voiced_end:.2f}s)"
+            )
+
         # Trim trailing silence/stall cleanly and clamp to Ref2VA's safe [2.15, 14.5]s window
         trimmed = out_wav + ".trim.wav"
         af = "areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=-34dB,areverse,apad=pad_dur=0.22"
@@ -508,15 +541,20 @@ finally:
 
 print("PAWN_DRAMA3_RESULTS:" + json.dumps(results))
 '''
+            # Upload runner & jobs JSON safely as files (zero viewer text interpolated into shell!)
+            if self.is_remote:
+                r_runner = self._upload_text(runner_py, "run_drama3.py", rdir)
+                r_jobs = self._upload_text(jobs_json, "jobs.json", rdir)
+            else:
+                r_runner = str(Path(rdir) / "run_drama3.py")
+                r_jobs = str(Path(rdir) / "jobs.json")
+                Path(r_runner).write_text(runner_py, encoding="utf-8")
+                Path(r_jobs).write_text(jobs_json, encoding="utf-8")
+
             # Stop ComfyUI first so Drama 3 (42 GB) has full headroom on GB10, run batch, then exit cleanly
             script = (
                 "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
-                f"cat <<'__DRAMA3_PY__' > {shlex.quote(rdir + '/run_drama3.py')}\n"
-                f"{runner_py}\n"
-                "__DRAMA3_PY__\n"
-                f"{shlex.quote(self.python_bin)} {shlex.quote(rdir + '/run_drama3.py')} {shlex.quote(rdir)} <<'__DRAMA3_JOBS__'\n"
-                f"{jobs_json}\n"
-                "__DRAMA3_JOBS__\n"
+                f"{shlex.quote(self.python_bin)} {shlex.quote(r_runner)} {shlex.quote(rdir)} {shlex.quote(r_jobs)}\n"
             )
             out = self._run_shell(script, timeout=600)
             answers: list[dict[str, Any]] = []
@@ -548,6 +586,4 @@ print("PAWN_DRAMA3_RESULTS:" + json.dumps(results))
                     timeout=30,
                 )
             elif local_work is not None:
-                import shutil as _shutil
-
-                _shutil.rmtree(local_work, ignore_errors=True)
+                shutil.rmtree(local_work, ignore_errors=True)

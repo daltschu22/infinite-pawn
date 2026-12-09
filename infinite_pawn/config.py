@@ -10,13 +10,41 @@ from typing import Any
 import yaml
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+PACKAGE_DIR = Path(__file__).resolve().parent
+ROOT_DIR = PACKAGE_DIR.parent
+
+
+def _default_bible_path() -> Path:
+    for cand in (
+        Path.cwd() / "bible" / "show.yaml",
+        ROOT_DIR / "bible" / "show.yaml",
+        PACKAGE_DIR / "bible" / "show.yaml",
+    ):
+        if cand.is_file():
+            return cand
+    return PACKAGE_DIR / "bible" / "show.yaml"
+
+
+def _default_web_dir() -> Path:
+    for cand in (
+        Path.cwd() / "web",
+        ROOT_DIR / "web",
+        PACKAGE_DIR / "web",
+    ):
+        if cand.is_dir():
+            return cand
+    return PACKAGE_DIR / "web"
+
+
+def _default_base_dir() -> Path:
+    return ROOT_DIR if (ROOT_DIR / "pyproject.toml").is_file() else Path.cwd()
 
 
 def load_dotenv(path: Path | None = None) -> None:
     """Populate os.environ from a local .env file without overriding existing vars."""
-    env_path = path or (ROOT_DIR / ".env")
-    if not env_path.is_file():
+    candidates = [path] if path else [Path.cwd() / ".env", ROOT_DIR / ".env"]
+    env_path = next((p for p in candidates if p and p.is_file()), None)
+    if env_path is None:
         return
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -51,9 +79,9 @@ def nearest_valid_frames(frames: int) -> int:
 
 @dataclass
 class Settings:
-    data_dir: Path = field(default_factory=lambda: ROOT_DIR / "data")
-    bible_path: Path = field(default_factory=lambda: ROOT_DIR / "bible" / "show.yaml")
-    web_dir: Path = field(default_factory=lambda: ROOT_DIR / "web")
+    data_dir: Path = field(default_factory=lambda: _default_base_dir() / "data")
+    bible_path: Path = field(default_factory=_default_bible_path)
+    web_dir: Path = field(default_factory=_default_web_dir)
 
     # LLM writer
     llm_url: str = "http://localhost:8000/v1"
@@ -124,10 +152,10 @@ class Settings:
         data_raw = os.environ.get("PAWN_DATA_DIR", "./data")
         data_dir = Path(data_raw)
         if not data_dir.is_absolute():
-            data_dir = (ROOT_DIR / data_dir).resolve()
+            data_dir = (_default_base_dir() / data_dir).resolve()
 
         bible_raw = os.environ.get("PAWN_BIBLE_PATH")
-        bible_path = Path(bible_raw) if bible_raw else (ROOT_DIR / "bible" / "show.yaml")
+        bible_path = Path(bible_raw) if bible_raw else _default_bible_path()
 
         width = (_env_int("PAWN_VIDEO_WIDTH", 864) // 32) * 32
         height = (_env_int("PAWN_VIDEO_HEIGHT", 480) // 32) * 32

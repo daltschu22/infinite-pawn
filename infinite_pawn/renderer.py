@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
 from .backends.base import MediaBackend
 from .backends.spark_studio import SparkStudioBackend
+from .compositor import probe_duration
 from .config import Settings, nearest_valid_frames
 from .models import EpisodeScript, ShotSpec
 
 
 log = logging.getLogger(__name__)
+
+
+def frames_for_audio_duration(audio_s: float, *, min_frames: int = 90, max_frames: int = 362) -> int:
+    """Compute a valid 17n+5 frame count that is NEVER shorter than the spoken audio take (+0.55s room)."""
+    wanted = max(min_frames, min(max_frames, math.ceil((max(0.5, audio_s) + 0.55) * 24.0)))
+    frames = nearest_valid_frames(wanted)
+    while frames < wanted and frames + 17 <= max_frames:
+        frames += 17
+    return min(max_frames, frames)
 
 
 def _stable_seed(key: str) -> int:
@@ -134,17 +145,22 @@ class EpisodeRenderer:
         voices_dir = self.settings.bible_assets_dir / "voices"
         stills_dir = self.settings.bible_assets_dir / "stills"
         use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or self.settings.video_backend == "comfyui"
+        uses_external_voice = use_ref2va or self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
 
         # --- PHASE 0: BATCH VOICE ACTING WITH FISH AUDIO DRAMA 3 (SINGLE MODEL LOAD!) ---
+        # Skip Drama 3 in native fasth3 mode where Ref2VA/audio-driven lip-sync is NOT used.
         shot_voice_wavs: dict[int, Path] = {}
         shot_frame_counts: dict[int, int] = {s.index: s.frames for s in script.shots}
-        if self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
+        if uses_external_voice and self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
             drama_takes: list[dict[str, Any]] = []
             take_shot_indices: list[int] = []
             for shot in script.shots:
                 wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}.wav"
                 if skip_existing and wav_out.is_file() and wav_out.stat().st_size > 8_000:
                     shot_voice_wavs[shot.index] = wav_out
+                    existing_dur = probe_duration(wav_out)
+                    if existing_dur > 0.5:
+                        shot_frame_counts[shot.index] = frames_for_audio_duration(existing_dur)
                     continue
                 voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
                 ref_wav = voices_dir / f"{shot.speaker}.wav"
@@ -169,9 +185,8 @@ class EpisodeRenderer:
                 results = self.backend.synthesize_voices_batch(drama_takes)
                 for s_idx, res in zip(take_shot_indices, results):
                     shot_voice_wavs[s_idx] = res["output_path"]
-                    # Fit clip length cleanly to spoken take duration (with ~0.5s breathing room)
-                    target_frames = nearest_valid_frames(max(90, min(192, int((res["audio_s"] + 0.55) * 24))))
-                    shot_frame_counts[s_idx] = target_frames
+                    # Fit clip length cleanly to full spoken take duration (never truncating >8s takes!)
+                    shot_frame_counts[s_idx] = frames_for_audio_duration(res["audio_s"])
 
         # --- PHASE 1: ALL IMAGES WHILE FLUX3-K / QWEN-IMAGE IS WARM IN VRAM ---
         item_ref = refs_dir / "item.png"

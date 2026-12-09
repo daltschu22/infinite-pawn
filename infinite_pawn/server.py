@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings, load_show_bible
 from .db import Store
@@ -28,6 +28,18 @@ class SubmissionRequest(BaseModel):
     asking_price: int = Field(default=25000, ge=1, le=100_000_000)
     submitted_by: str = Field(default="Walk-In Viewer", max_length=48)
     notes: str = Field(default="", max_length=300)
+
+    @field_validator("item_name", "submitted_by", "notes", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return " ".join(value.split())
+        return value
+
+    @field_validator("submitted_by")
+    @classmethod
+    def _default_submitter(cls, value: str) -> str:
+        return value or "Walk-In Viewer"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -64,12 +76,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/channel")
     def api_channel() -> dict[str, Any]:
-        """Synchronized continuous cable-TV clock across all viewers."""
-        ready = store.list_ready_episodes_chronological()
+        """Monotonic synchronized continuous cable-TV clock across all viewers."""
+        now = time.time()
+        cur, offset, nxt, playlist_count = store.advance_channel_state(now)
         rendering = store.list_episodes(status="rendering", limit=3)
         scripted = store.list_episodes(status="scripted", limit=10)
 
-        if not ready:
+        if cur is None or nxt is None:
             return {
                 "live": False,
                 "now_playing": None,
@@ -91,22 +104,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ],
             }
 
-        durations = [max(5.0, e.duration_sec or 35.0) for e in ready]
-        total = sum(durations)
-        pos = time.time() % total
-        acc = 0.0
-        cur_idx = 0
-        offset = 0.0
-        for idx, dur in enumerate(durations):
-            if pos < acc + dur:
-                cur_idx = idx
-                offset = pos - acc
-                break
-            acc += dur
-
-        cur = ready[cur_idx]
-        nxt = ready[(cur_idx + 1) % len(ready)]
-
         def _ep_summary(ep) -> dict[str, Any]:
             return {
                 "episode_id": ep.episode_id,
@@ -124,11 +121,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return {
             "live": True,
-            "server_time": time.time(),
+            "server_time": now,
             "now_playing": _ep_summary(cur),
             "offset_sec": round(offset, 2),
             "up_next": _ep_summary(nxt),
-            "playlist_count": len(ready),
+            "playlist_count": playlist_count,
             "now_rendering": [
                 {"episode_id": e.episode_id, "title": e.title, "item_name": e.item_name} for e in rendering
             ],
@@ -230,71 +227,87 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/stream.ts")
     def stream_mpegts() -> StreamingResponse:
-        """Continuous live MPEG-TS loop of all rendered deals for Dispatcharr / Plex Live TV."""
-        ready = [e for e in store.list_ready_episodes_chronological() if Path(e.video_path).is_file()]
-        if not ready:
+        """Continuous live MPEG-TS loop that dynamically picks up newly rendered deals per episode boundary."""
+        initial = [e for e in store.list_ready_episodes_chronological() if Path(e.video_path).is_file()]
+        if not initial:
             raise HTTPException(status_code=503, detail="No rendered episodes available yet")
 
-        tmp_list = Path(tempfile.gettempdir()) / f"infinite_pawn_stream_{int(time.time())}.txt"
-        tmp_list.write_text(
-            "\n".join(f"file '{Path(e.video_path).resolve().as_posix()}'" for e in ready) + "\n",
-            encoding="utf-8",
-        )
-
         def _generate():
-            proc = subprocess.Popen(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-re",
-                    "-stream_loop",
-                    "-1",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(tmp_list),
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "veryfast",
-                    "-b:v",
-                    "2500k",
-                    "-maxrate",
-                    "2800k",
-                    "-bufsize",
-                    "5000k",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-g",
-                    "48",
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "192k",
-                    "-f",
-                    "mpegts",
-                    "pipe:1",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
+            last_id: str | None = None
+            ts_offset = 0.0
+            proc: subprocess.Popen | None = None
             try:
-                assert proc.stdout is not None
                 while True:
-                    chunk = proc.stdout.read(65536)
-                    if not chunk:
+                    catalog = [e for e in store.list_ready_episodes_chronological() if Path(e.video_path).is_file()]
+                    if not catalog:
                         break
-                    yield chunk
+                    if last_id is None:
+                        next_ep = catalog[0]
+                    else:
+                        ids = [e.episode_id for e in catalog]
+                        if last_id in ids:
+                            next_ep = catalog[(ids.index(last_id) + 1) % len(catalog)]
+                        else:
+                            next_ep = catalog[0]
+                    last_id = next_ep.episode_id
+
+                    proc = subprocess.Popen(
+                        [
+                            "ffmpeg",
+                            "-v",
+                            "error",
+                            "-re",
+                            "-i",
+                            str(Path(next_ep.video_path).resolve()),
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "veryfast",
+                            "-b:v",
+                            "2500k",
+                            "-maxrate",
+                            "2800k",
+                            "-bufsize",
+                            "5000k",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-g",
+                            "48",
+                            "-c:a",
+                            "aac",
+                            "-ar",
+                            "44100",
+                            "-ac",
+                            "2",
+                            "-b:a",
+                            "192k",
+                            "-output_ts_offset",
+                            f"{ts_offset:.3f}",
+                            "-mpegts_flags",
+                            "+initial_discontinuity",
+                            "-f",
+                            "mpegts",
+                            "pipe:1",
+                        ],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    assert proc.stdout is not None
+                    while True:
+                        chunk = proc.stdout.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+                    proc.wait(timeout=5)
+                    proc = None
+                    ts_offset += max(1.0, next_ep.duration_sec or 35.0)
             finally:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                tmp_list.unlink(missing_ok=True)
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
 
         return StreamingResponse(_generate(), media_type="video/mp2t")
 

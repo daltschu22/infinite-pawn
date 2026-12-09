@@ -70,23 +70,41 @@ async function refreshChannel(forceSync = false) {
     loadEpisodeIntoPlayer(data.now_playing, data.offset_sec || 0);
   }
 
-  // Production queue sidebar
-  const items = [];
+  // Production queue sidebar (built with safe DOM textContent — zero innerHTML XSS)
+  queueList.replaceChildren();
   for (const r of data.now_rendering || []) {
-    items.push(`<li><strong>🎬 RENDERING:</strong> ${r.item_name}</li>`);
+    const li = document.createElement("li");
+    const strong = document.createElement("strong");
+    strong.textContent = "🎬 RENDERING: ";
+    li.append(strong, document.createTextNode(r.item_name || ""));
+    queueList.appendChild(li);
   }
   for (const q of data.queued_scripts || []) {
-    const by = q.submitted_by ? ` <span class="muted">(by ${q.submitted_by})</span>` : "";
-    items.push(`<li><strong>📝 QUEUED:</strong> ${q.item_name} — ${fmtMoney(q.asking_price)}${by}</li>`);
+    const li = document.createElement("li");
+    const strong = document.createElement("strong");
+    strong.textContent = "📝 QUEUED: ";
+    li.append(strong, document.createTextNode(`${q.item_name || ""} — ${fmtMoney(q.asking_price)}`));
+    if (q.submitted_by) {
+      const span = document.createElement("span");
+      span.className = "muted";
+      span.textContent = ` (by ${q.submitted_by})`;
+      li.appendChild(span);
+    }
+    queueList.appendChild(li);
   }
-  queueList.innerHTML = items.length ? items.join("") : `<li class="muted">Queue idle — endless loop running.</li>`;
+  if (!queueList.childElementCount) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "Queue idle — endless loop running.";
+    queueList.appendChild(li);
+  }
 }
 
 async function refreshMeta() {
   const [statusRes, ledgerRes, epsRes] = await Promise.all([
     fetch("/api/status"),
     fetch("/api/ledger"),
-    fetch("/api/episodes?limit=40"),
+    fetch("/api/episodes?status=ready&limit=40"),
   ]);
   const status = await statusRes.json();
   const ledger = await ledgerRes.json();
@@ -103,46 +121,77 @@ async function refreshMeta() {
   statDeals.textContent = `${ledger.deals_closed || 0} / ${ledger.walk_outs || 0}`;
 
   const inv = ledger.inventory || [];
-  inventoryList.innerHTML = inv.length
-    ? inv.map(item => `
-        <li>
-          <div class="inv-row">
-            <span>${item.item_name}</span>
-            <span class="inv-paid">${fmtMoney(item.paid)}</span>
-          </div>
-          <div class="inv-ask">Asked ${fmtMoney(item.asking_price)} • Appraised ${fmtMoney(item.appraised_value)}</div>
-        </li>
-      `).join("")
-    : `<li class="muted">No cursed junk purchased yet.</li>`;
+  inventoryList.replaceChildren();
+  if (inv.length) {
+    for (const item of inv) {
+      const li = document.createElement("li");
+      const row = document.createElement("div");
+      row.className = "inv-row";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = item.item_name || "";
+      const paidSpan = document.createElement("span");
+      paidSpan.className = "inv-paid";
+      paidSpan.textContent = fmtMoney(item.paid);
+      row.append(nameSpan, paidSpan);
 
-  const readyEps = (epsData.episodes || []).filter(e => e.status === "ready");
+      const ask = document.createElement("div");
+      ask.className = "inv-ask";
+      ask.textContent = `Asked ${fmtMoney(item.asking_price)} • Appraised ${fmtMoney(item.appraised_value)}`;
+      li.append(row, ask);
+      inventoryList.appendChild(li);
+    }
+  } else {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = "No items purchased yet.";
+    inventoryList.appendChild(li);
+  }
+
+  const readyEps = epsData.episodes || [];
   archiveCount.textContent = `${readyEps.length} episodes`;
-  episodeGrid.innerHTML = readyEps.length
-    ? readyEps.map(ep => `
-        <article class="ep-card" data-id="${ep.episode_id}">
-          <img class="ep-thumb" src="${ep.thumb_url}" alt="${ep.title}" loading="lazy" />
-          <div class="ep-body">
-            <div class="ep-title">${ep.title}</div>
-            <div class="ep-meta">
-              <span>Ask ${fmtMoney(ep.asking_price)}</span>
-              <span class="${ep.deal_closed ? "badge-deal" : "badge-walk"}">
-                ${ep.deal_closed ? "PAID " + fmtMoney(ep.final_offer) : "NO DEAL"}
-              </span>
-            </div>
-          </div>
-        </article>
-      `).join("")
-    : `<p class="muted small">Finished episodes will appear here automatically.</p>`;
+  episodeGrid.replaceChildren();
+  if (readyEps.length) {
+    for (const ep of readyEps) {
+      const card = document.createElement("article");
+      card.className = "ep-card";
+      card.dataset.id = ep.episode_id || "";
 
-  for (const card of episodeGrid.querySelectorAll(".ep-card")) {
-    card.addEventListener("click", () => {
-      const ep = readyEps.find(e => e.episode_id === card.dataset.id);
-      if (!ep) return;
-      liveMode = false;
-      modeTag.textContent = "ON-DEMAND REPLAY";
-      backLiveBtn.classList.remove("hidden");
-      loadEpisodeIntoPlayer(ep, 0);
-    });
+      const img = document.createElement("img");
+      img.className = "ep-thumb";
+      img.src = ep.thumb_url || "";
+      img.alt = ep.title || "";
+      img.loading = "lazy";
+
+      const body = document.createElement("div");
+      body.className = "ep-body";
+      const titleDiv = document.createElement("div");
+      titleDiv.className = "ep-title";
+      titleDiv.textContent = ep.title || "";
+
+      const meta = document.createElement("div");
+      meta.className = "ep-meta";
+      const askSpan = document.createElement("span");
+      askSpan.textContent = `Ask ${fmtMoney(ep.asking_price)}`;
+      const badge = document.createElement("span");
+      badge.className = ep.deal_closed ? "badge-deal" : "badge-walk";
+      badge.textContent = ep.deal_closed ? `PAID ${fmtMoney(ep.final_offer)}` : "NO DEAL";
+      meta.append(askSpan, badge);
+
+      body.append(titleDiv, meta);
+      card.append(img, body);
+      card.addEventListener("click", () => {
+        liveMode = false;
+        modeTag.textContent = "ON-DEMAND REPLAY";
+        backLiveBtn.classList.remove("hidden");
+        loadEpisodeIntoPlayer(ep, 0);
+      });
+      episodeGrid.appendChild(card);
+    }
+  } else {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "Finished episodes will appear here automatically.";
+    episodeGrid.appendChild(p);
   }
 
   if (readyEps.length) {

@@ -10,8 +10,6 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY infinite_pawn ./infinite_pawn
-COPY bible ./bible
-COPY web ./web
 
 RUN pip install --no-cache-dir .
 

@@ -61,6 +61,12 @@ class Store:
                     episode_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS channel_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    current_episode_id TEXT NOT NULL DEFAULT '',
+                    started_at REAL NOT NULL DEFAULT 0.0
+                );
                 """
             )
 
@@ -163,12 +169,111 @@ class Store:
             row = conn.execute(
                 """
                 SELECT * FROM episodes
-                WHERE status IN ('scripted', 'rendering')
+                WHERE status = 'scripted'
                 ORDER BY CASE WHEN submitted_by != '' THEN 0 ELSE 1 END, created_at ASC
                 LIMIT 1
                 """
             ).fetchone()
         return self._row_to_episode(row) if row else None
+
+    def claim_next_scripted_episode(self) -> EpisodeRecord | None:
+        """Atomically claim the next scripted episode by marking it 'rendering' in one transaction."""
+        conn = self._connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM episodes
+                WHERE status = 'scripted'
+                ORDER BY CASE WHEN submitted_by != '' THEN 0 ELSE 1 END, created_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            if not row:
+                conn.execute("COMMIT")
+                return None
+            ep_id = row["episode_id"]
+            conn.execute("UPDATE episodes SET status = 'rendering', error = '' WHERE episode_id = ?", (ep_id,))
+            claimed = conn.execute("SELECT * FROM episodes WHERE episode_id = ?", (ep_id,)).fetchone()
+            conn.execute("COMMIT")
+            return self._row_to_episode(claimed) if claimed else None
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def advance_channel_state(self, now: float) -> tuple[EpisodeRecord | None, float, EpisodeRecord | None, int]:
+        """Advance and return monotonic live TV clock (current_ep, offset_sec, up_next_ep, playlist_count).
+
+        Adding new ready episodes appends them cleanly to the rotation without jumping the currently airing episode!
+        """
+        conn = self._connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT * FROM episodes WHERE status = 'ready' AND video_path != '' ORDER BY created_at ASC"
+            ).fetchall()
+            ready = [self._row_to_episode(r) for r in rows]
+            if not ready:
+                conn.execute("COMMIT")
+                return None, 0.0, None, 0
+
+            idx_by_id = {ep.episode_id: i for i, ep in enumerate(ready)}
+            state = conn.execute("SELECT current_episode_id, started_at FROM channel_state WHERE id = 1").fetchone()
+            if state and state["current_episode_id"] in idx_by_id:
+                cur_idx = idx_by_id[state["current_episode_id"]]
+                started_at = float(state["started_at"])
+                if started_at > now:
+                    started_at = now
+            else:
+                cur_idx = 0
+                started_at = now
+
+            # Step forward monotonically across finished episodes without modulo discontinuity
+            total_cycle = sum(max(5.0, ep.duration_sec or 35.0) for ep in ready)
+            elapsed = now - started_at
+            if elapsed >= total_cycle and total_cycle > 0:
+                cycles = int(elapsed // total_cycle)
+                started_at += cycles * total_cycle
+
+            guard = 0
+            while guard < len(ready) + 2:
+                dur = max(5.0, ready[cur_idx].duration_sec or 35.0)
+                if now < started_at + dur:
+                    break
+                started_at += dur
+                cur_idx = (cur_idx + 1) % len(ready)
+                guard += 1
+
+            cur = ready[cur_idx]
+            nxt = ready[(cur_idx + 1) % len(ready)]
+            offset = max(0.0, now - started_at)
+            conn.execute(
+                """
+                INSERT INTO channel_state (id, current_episode_id, started_at)
+                VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    current_episode_id = excluded.current_episode_id,
+                    started_at = excluded.started_at
+                """,
+                (cur.episode_id, started_at),
+            )
+            conn.execute("COMMIT")
+            return cur, offset, nxt, len(ready)
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
 
     def list_episodes(self, status: str | None = None, limit: int = 100) -> list[EpisodeRecord]:
         with self._connect() as conn:
@@ -253,6 +358,11 @@ class Store:
         submitted_by: str = "Walk-In Viewer",
         notes: str = "",
     ) -> SubmissionRecord:
+        cleaned_item = " ".join(str(item_name or "").split())
+        if len(cleaned_item) < 3:
+            raise ValueError("item_name must contain at least 3 non-whitespace characters")
+        cleaned_by = " ".join(str(submitted_by or "").split()) or "Walk-In Viewer"
+        cleaned_notes = " ".join(str(notes or "").split())
         now = _utc_now()
         with self._connect() as conn:
             cur = conn.execute(
@@ -260,12 +370,17 @@ class Store:
                 INSERT INTO submissions (item_name, asking_price, submitted_by, notes, status, created_at)
                 VALUES (?, ?, ?, ?, 'pending', ?)
                 """,
-                (item_name.strip(), max(1, int(asking_price)), submitted_by.strip() or "Walk-In Viewer", notes.strip(), now),
+                (cleaned_item, max(1, int(asking_price)), cleaned_by, cleaned_notes, now),
             )
             sub_id = cur.lastrowid
             row = conn.execute("SELECT * FROM submissions WHERE id = ?", (sub_id,)).fetchone()
         assert row is not None
         return self._row_to_submission(row)
+
+    def get_submission(self, submission_id: int) -> SubmissionRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM submissions WHERE id = ?", (submission_id,)).fetchone()
+        return self._row_to_submission(row) if row else None
 
     def _row_to_submission(self, row: sqlite3.Row) -> SubmissionRecord:
         return SubmissionRecord(
