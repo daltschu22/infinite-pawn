@@ -23,9 +23,14 @@ STYLE & TONE:
 - Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and Brick still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes Brick buys it, sometimes the seller walks out!
 - Vary the cast spotlight: Brick (sharp bald boss who loves dropping real historical trivia and negotiating), Chumbo (goofy lovable associate who misunderstands history or wants to test-drive/play with the item), and Pops (grumpy silver-haired founder who hates parting with cash and delivers dry one-liners).
 
-CRITICAL TIMING RULE FOR AI VIDEO+AUDIO GENERATION:
-Each shot will be rendered as a ~5.2 second video clip with synchronized spoken dialogue.
-Therefore, EVERY shot's `dialogue` MUST be **10 to 20 words maximum** (1 or 2 crisp, natural spoken sentences that fit comfortably inside 4.2 seconds!). Never write long monologues.
+CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
+- Write 100% NATURAL, RELAXED, CONVERSATIONAL AMERICAN ENGLISH — like real human beings talking casually across a Las Vegas pawn counter on History Channel.
+- Use natural contractions and real show rhythm ("Look, it's really cool, I'd love to have it in the shop, but I gotta make a profit on it. Best I can do is 350 bucks.").
+- STRICTLY FORBIDDEN:
+  * Never write choppy staccato fragments ("Chipped housing. Cash, right there. Deal?" or "It ran. Original bulbs.").
+  * Never write cheesy cartoon exclamations or nonsensical non-sequiturs ("Whoa, that thing is blinding! I could drive a car!").
+  * Never write awkward oddball dollar amounts like $351 or $970 — real pawn shops always negotiate in clean round numbers ($50, $150, $350, $500, $750, $1,200, $2,500).
+- Every shot's `dialogue` should be **14 to 24 words** (1 or 2 smooth, natural spoken sentences that actually react to what the previous speaker just said, fitting comfortably in 5 to 7 seconds).
 
 VISUAL CONTINUITY RULE:
 Describe concrete, filmable visual details (facial expressions, hand gestures, the object resting on the black velvet mat on the glass counter). Avoid text on screens or impossible physics.
@@ -141,6 +146,20 @@ def _format_money(amount: int) -> str:
     return f"${amount:,}"
 
 
+def _round_pawn_price(amount: float) -> int:
+    """Round pawn-shop dollar amounts to realistic cash denominations (never $351 or $970!)."""
+    val = max(10, int(round(amount)))
+    if val < 100:
+        return max(10, int(round(val / 5.0) * 5))
+    if val < 500:
+        return int(round(val / 25.0) * 25)
+    if val < 2500:
+        return int(round(val / 50.0) * 50)
+    if val < 10000:
+        return int(round(val / 100.0) * 100)
+    return int(round(val / 500.0) * 500)
+
+
 def _extract_json(text: str) -> dict[str, Any]:
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
@@ -198,10 +217,10 @@ class EpisodeWriter:
         elif authentic_find:
             sample_ask = forced_ask or random.choice([1200, 3500, 6500, 14000, 25000, 48000])
             if random.random() < 0.2:
-                sample_appraised = max(1, int(sample_ask * random.uniform(1.15, 1.8)))
+                sample_appraised = _round_pawn_price(sample_ask * random.uniform(1.15, 1.8))
             else:
-                sample_appraised = max(1, int(sample_ask * random.uniform(0.5, 0.95)))
-            sample_offer = max(1, int(sample_appraised * random.uniform(0.35, 0.6)))
+                sample_appraised = _round_pawn_price(sample_ask * random.uniform(0.5, 0.95))
+            sample_offer = _round_pawn_price(sample_appraised * random.uniform(0.35, 0.6))
             loan_note = " The customer is asking for a short-term PAWN LOAN rather than selling outright." if is_pawn_loan else ""
             outcome_hint = (
                 f"GENUINE RARE FIND: The item IS authentic and historically fascinating (real value around ${_format_money(sample_appraised)[1:]}).{loan_note} "
@@ -210,8 +229,8 @@ class EpisodeWriter:
             )
         else:
             sample_ask = forced_ask or random.choice([900, 2500, 8000, 19000, 42000])
-            sample_appraised = min(sample_ask, random.choice([30, 65, 120, 240, 450]))
-            sample_offer = max(1, int(sample_appraised * random.uniform(0.25, 0.55)))
+            sample_appraised = min(sample_ask, random.choice([50, 100, 150, 250, 450]))
+            sample_offer = _round_pawn_price(sample_appraised * random.uniform(0.3, 0.55))
             outcome_hint = (
                 f"REALITY CHECK: Interesting backstory, but condition/rarity/market reality puts true value around ${_format_money(sample_appraised)[1:]}. "
                 f"Brick lowballs around ${_format_money(sample_offer)[1:]}. "
@@ -671,6 +690,92 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             shots=hydrated_shots,
         )
 
+    def _polish_dialogue(self, raw: dict[str, Any], *, headers: dict[str, str]) -> dict[str, Any]:
+        """Pass-2 Script Doctor: rewrite stiff/corny/illogical AI dialogue into real human Pawn Stars conversation."""
+        shots = raw.get("shots") or []
+        if not shots:
+            return raw
+
+        item_name = str(raw.get("item_name") or "").strip()
+        ask = int(raw.get("asking_price") or 0)
+        appraised = int(raw.get("appraised_value") or 0)
+        offer = int(raw.get("final_offer") or 0)
+        closed = bool(raw.get("deal_closed", False))
+        customer = str(raw.get("customer_name") or "Customer").strip()
+        lines_in = [
+            {
+                "index": int(s.get("index", i + 1)),
+                "beat": str(s.get("beat", "")),
+                "speaker": str(s.get("speaker", "")),
+                "dialogue": str(s.get("dialogue", "")),
+            }
+            for i, s in enumerate(shots)
+        ]
+
+        doctor_sys = (
+            "You are the veteran showrunner & dialogue editor for Pawn Stars on History Channel. "
+            "Your job is to fix awkward, robotic, cheesy, or illogical AI-written reality TV lines so they sound "
+            "100% like real everyday Americans talking casually at a Las Vegas pawn shop.\n\n"
+            "STRICT RULES:\n"
+            "1. Kill ANY logical nonsense (e.g., someone saying 'rode on a belt buckle', a 'battery cover' on a silver coin, "
+            "or an exit line that contradicts whether they sold or kept the item).\n"
+            "2. Kill ANY choppy staccato movie-trailer fragments ('Chipped housing. Cash, right there. Deal?') and ANY "
+            "corny cartoon exclamations ('Whoa, that thing is blinding! I could drive a car!').\n"
+            "3. Write natural, relaxed spoken American English with real contractions and real show cadence:\n"
+            "   - Brick (Rick): sharp, pragmatic, dry Vegas humor, talks about shop overhead and resale margin.\n"
+            "   - Chumbo (Chumlee): laid-back, genuinely funny deadpan goofiness, never cartoon-stupid.\n"
+            "   - Pops (Old Man): gruff, blunt, dry one-liners, zero patience for nonsense.\n"
+            "   - Customers & Experts: sound like real normal people, NOT actors reading ad copy.\n"
+            f"4. Keep exact price facts consistent (asking=${ask:,}, appraised=${appraised:,}, final_offer=${offer:,}, deal_closed={closed}).\n"
+            "5. Keep each line to 14-24 natural spoken words (1 or 2 smooth sentences) so it speaks cleanly in 5-7 seconds.\n"
+            'Return ONLY a JSON object: {"shots": [{"index": 1, "dialogue": "..."}, ...]}.'
+        )
+
+        doctor_user = (
+            f"Episode: {raw.get('title', '')}\n"
+            f"Item: {item_name}\n"
+            f"Customer: {customer} ({raw.get('customer_occupation', '')})\n"
+            f"Outcome: ask=${ask:,}, value=${appraised:,}, offer=${offer:,}, deal_closed={closed}\n\n"
+            f"Draft dialogue to rewrite naturally:\n{json.dumps(lines_in, indent=2)}"
+        )
+
+        payload: dict[str, Any] = {
+            "model": self.settings.llm_model,
+            "messages": [
+                {"role": "system", "content": doctor_sys},
+                {"role": "user", "content": doctor_user},
+            ],
+            "temperature": 0.55,
+            "max_tokens": 1400,
+            "reasoning_effort": "low",
+        }
+        try:
+            resp = requests.post(
+                f"{self.settings.llm_url}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=120,
+            )
+            if resp.status_code == 400 and "reasoning_effort" in resp.text:
+                payload.pop("reasoning_effort", None)
+                resp = requests.post(
+                    f"{self.settings.llm_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=120,
+                )
+            resp.raise_for_status()
+            polished = _extract_json(resp.json()["choices"][0]["message"].get("content") or "")
+            by_idx = {int(item["index"]): str(item["dialogue"]).strip().strip('"') for item in (polished.get("shots") or []) if item.get("dialogue")}
+            if by_idx:
+                for i, s in enumerate(shots):
+                    s_idx = int(s.get("index", i + 1))
+                    if s_idx in by_idx and len(by_idx[s_idx].split()) >= 5:
+                        s["dialogue"] = by_idx[s_idx]
+        except Exception:
+            pass
+        return raw
+
     def write_episode(
         self,
         *,
@@ -704,42 +809,56 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.92,
+            "temperature": 0.82,
             "max_tokens": 3000,
+            "response_format": {"type": "json_object"},
             "reasoning_effort": "low",
         }
 
-        try:
-            resp = requests.post(
-                f"{self.settings.llm_url}/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=180,
-            )
-            if resp.status_code == 400 and "reasoning_effort" in resp.text:
-                payload.pop("reasoning_effort", None)
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                req_payload = dict(payload, temperature=0.82 if attempt == 0 else 0.6)
                 resp = requests.post(
                     f"{self.settings.llm_url}/chat/completions",
                     headers=headers,
-                    json=payload,
+                    json=req_payload,
                     timeout=180,
                 )
-            resp.raise_for_status()
-            body = resp.json()
-            message = body["choices"][0]["message"]
-            content = message.get("content") or ""
-            raw = _extract_json(content)
-            if len(raw.get("shots") or []) < 4:
-                raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
-            return self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
-        except Exception:
-            if not allow_fallback:
-                raise
-            return self.fallback_episode(
-                requested_item=requested_item,
-                requested_price=requested_price,
-                submitted_by=submitted_by,
-            )
+                if resp.status_code == 400 and ("reasoning_effort" in resp.text or "response_format" in resp.text):
+                    req_payload.pop("reasoning_effort", None)
+                    req_payload.pop("response_format", None)
+                    resp = requests.post(
+                        f"{self.settings.llm_url}/chat/completions",
+                        headers=headers,
+                        json=req_payload,
+                        timeout=180,
+                    )
+                resp.raise_for_status()
+                body = resp.json()
+                message = body["choices"][0]["message"]
+                content = message.get("content") or ""
+                raw = _extract_json(content)
+                if len(raw.get("shots") or []) < 4:
+                    raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
+                # Snap non-viewer prices to realistic cash denominations (never $351!)
+                if not (requested_price and int(requested_price) > 0) and raw.get("asking_price"):
+                    raw["asking_price"] = _round_pawn_price(float(raw["asking_price"]))
+                if raw.get("appraised_value"):
+                    raw["appraised_value"] = _round_pawn_price(float(raw["appraised_value"]))
+                if raw.get("final_offer"):
+                    raw["final_offer"] = _round_pawn_price(float(raw["final_offer"]))
+                raw = self._polish_dialogue(raw, headers=headers)
+                return self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
+            except Exception as exc:
+                last_exc = exc
+        if not allow_fallback and last_exc is not None:
+            raise last_exc
+        return self.fallback_episode(
+            requested_item=requested_item,
+            requested_price=requested_price,
+            submitted_by=submitted_by,
+        )
 
     def fallback_episode(
         self,

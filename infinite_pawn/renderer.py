@@ -20,6 +20,15 @@ from .spark_mode import SparkModeClient
 log = logging.getLogger(__name__)
 
 
+def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = 90, max_frames: int = 243) -> int:
+    """Compute a tight 17n+5 frame count matching natural English speech pace (~2.7 words/sec + 0.55s breath)
+    so MiniMax H3 Ref2VA never has excess dead air that causes word repetitions or awkward pauses."""
+    words = max(4, len(dialogue.split()))
+    est_sec = max(3.6, min(9.8, (words / 2.7) + 0.55))
+    wanted = max(min_frames, min(max_frames, round(est_sec * 24.0)))
+    return nearest_valid_frames(wanted)
+
+
 def frames_for_audio_duration(audio_s: float, *, min_frames: int = 90, max_frames: int = 362) -> int:
     """Compute a valid 17n+5 frame count that is NEVER shorter than the spoken audio take (+0.55s room)."""
     wanted = max(min_frames, min(max_frames, math.ceil((max(0.5, audio_s) + 0.55) * 24.0)))
@@ -138,6 +147,7 @@ def build_video_prompt(
         f"Candid 2010s History Channel cable reality TV broadcast footage, subtle handheld ENG camera motion. "
         f"{shot.camera}. {gaze} {shot.action} "
         f"{shot.speaker_display} {voice_clause}, saying: \"{dialogue_clean}\" "
+        f"Smooth natural conversational speech pace with no word repetitions, no nervous giggles, and no static. "
         f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks, natural body gestures. "
         f"{ambient}"
     )
@@ -233,11 +243,30 @@ class EpisodeRenderer:
         style = self.bible["show"]["visual_style"]
         voices_dir = self.settings.bible_assets_dir / "voices"
 
-        # --- PHASE 0: BATCH VOICE ACTING WITH FISH AUDIO DRAMA 3 (SINGLE MODEL LOAD!) ---
-        # Skip Drama 3 in native fasth3 mode where Ref2VA/audio-driven lip-sync is NOT used.
+        # --- PHASE 0: VOICE REFS (SINGLE-HOP FOR REF2VA vs BATCH DRAMA 3 FOR INFINITETALK/LTX-2.5) ---
+        # MiniMax H3 Ref2VA clones voice timbre directly from <Audio 1> while generating speech from text.
+        # Feeding our Demucs-isolated single-hop reference WAVs avoids double-generation loss (Real -> Drama 3 -> Ref2VA)
+        # AND eliminates excess padding dead air that causes Ref2VA word-stutter repeats!
+        # For audio-driven lip-sync engines (InfiniteTalk / LTX-2.5), Drama 3 synthesizes exact spoken takes.
         shot_voice_wavs: dict[int, Path] = {}
         shot_frame_counts: dict[int, int] = {s.index: s.frames for s in script.shots}
-        if uses_external_voice and self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
+        if use_ref2va:
+            for shot in script.shots:
+                shot_frame_counts[shot.index] = frames_for_dialogue_ref2va(shot.dialogue)
+                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                ref_wav = voices_dir / f"{shot.speaker}.wav"
+                if not ref_wav.is_file():
+                    ref_wav = voices_dir / f"{voice_alias}.wav"
+                if not ref_wav.is_file() and shot.speaker in ("customer", "expert"):
+                    vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
+                    vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
+                    dname = script.customer_name if shot.speaker == "customer" else script.expert_name
+                    g_wav, _ = _pick_guest_voice(voices_dir, script.episode_id, shot.speaker, vis, vdesc, dname)
+                    if g_wav is not None:
+                        ref_wav = g_wav
+                if ref_wav.is_file():
+                    shot_voice_wavs[shot.index] = ref_wav
+        elif use_comfy_video and self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
             drama_takes: list[dict[str, Any]] = []
             take_shot_indices: list[int] = []
             for shot in script.shots:
