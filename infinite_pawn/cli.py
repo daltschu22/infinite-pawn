@@ -96,6 +96,14 @@ def main(argv: list[str] | None = None) -> int:
     p_tshot.add_argument("--line", required=True, help="Exact dialogue line to synthesize and lip-sync.")
     p_tshot.add_argument("-o", "--output", default="", help="Output MP4 path (defaults to data/test_shot.mp4).")
 
+    p_shoot = sub.add_parser("shootout", help="Reproducible side-by-side benchmark of InfiniteTalk Single/Multi and LTX-2.5 A2V via ComfyUI.")
+    p_shoot.add_argument("--speaker", default="chumlee", help="Primary speaker (chumlee or rick).")
+    p_shoot.add_argument("--audio", required=True, help="Path to synthesized Drama 3 WAV for primary speaker.")
+    p_shoot.add_argument("--image", default="", help="Optional override portrait image path.")
+    p_shoot.add_argument("--audio2", default="", help="Optional second WAV for InfiniteTalk Multi two-person counter haggle.")
+    p_shoot.add_argument("--models", default="ltx25,infinitetalk", help="Comma-separated engines to benchmark: ltx25,infinitetalk,infinitetalk_multi")
+    p_shoot.add_argument("--out-dir", default="", help="Output directory (defaults to data/shootout).")
+
     p_train = sub.add_parser("train-lora", help="Sync dataset to DGX Spark and train a MiniMax H3 t2va LoRA via musubi-tuner.")
     p_train.add_argument("--name", default="pawn_stars_v1", help="Dataset/LoRA ID.")
     p_train.add_argument("--trigger", default="pawnstars_tv")
@@ -285,6 +293,85 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps({"output": str(out_mp4), "voice_wav": str(voice_wav), "audio_s": round(audio_s, 2), "frames": frames}, indent=2))
         return 0
+
+    if args.cmd == "shootout":
+        import time as _time
+        from .backends.comfyui import ComfyUIBackend
+        from .compositor import probe_duration
+
+        producer = EndlessProducer(settings, bible, store)
+        if producer.spark_mode.configured and settings.spark_auto_switch:
+            producer.spark_mode.switch_to("comfy")
+        comfy = ComfyUIBackend(settings)
+        alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(args.speaker.lower(), args.speaker.lower())
+        img_path = Path(args.image).resolve() if args.image else (settings.bible_assets_dir / "stills" / f"{alias}.jpg")
+        audio1 = Path(args.audio).resolve()
+        audio2 = Path(args.audio2).resolve() if args.audio2 else None
+        out_dir = (Path(args.out_dir) if args.out_dir else (settings.data_dir / "shootout")).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        aud_dur = probe_duration(audio1)
+        prompt = (
+            "Candid 2010s cable reality TV broadcast footage inside a Las Vegas pawn shop, warm wood shelves and "
+            "glass display counters softly out of focus behind. Natural expressive facial movement, realistic lip sync "
+            "matching every spoken word, natural eye blinks, subtle handheld broadcast camera motion."
+        )
+        summary: dict[str, Any] = {}
+        wanted = [m.strip().lower() for m in args.models.split(",") if m.strip()]
+        for engine in wanted:
+            t0 = _time.monotonic()
+            out_mp4 = out_dir / f"{alias}_{engine}.mp4"
+            try:
+                if engine == "ltx25":
+                    ltx_frames = max(97, min(289, int((aud_dur + 0.4) * 24)))
+                    comfy.generate_video_ltx25(
+                        prompt,
+                        out_mp4,
+                        image=img_path,
+                        audio=audio1,
+                        width=960,
+                        height=544,
+                        frames=ltx_frames,
+                        seed=42,
+                    )
+                elif engine == "infinitetalk":
+                    max_f = max(81, min(320, int((aud_dur + 0.5) * 25)))
+                    comfy.generate_video_infinitetalk(
+                        prompt,
+                        out_mp4,
+                        image=img_path,
+                        audio_1=audio1,
+                        width=832,
+                        height=480,
+                        max_frames=max_f,
+                        steps=6,
+                        seed=42,
+                    )
+                elif engine == "infinitetalk_multi":
+                    if not audio2 or not audio2.is_file():
+                        raise ValueError("--audio2 is required for infinitetalk_multi")
+                    tot_dur = aud_dur + probe_duration(audio2)
+                    max_f = max(121, min(400, int((tot_dur + 0.6) * 25)))
+                    comfy.generate_video_infinitetalk(
+                        prompt + " Two people standing across the glass pawn counter conversing naturally back and forth.",
+                        out_mp4,
+                        image=img_path,
+                        audio_1=audio1,
+                        audio_2=audio2,
+                        width=832,
+                        height=480,
+                        max_frames=max_f,
+                        steps=6,
+                        seed=42,
+                    )
+                else:
+                    raise ValueError(f"Unknown shootout engine: {engine}")
+                elapsed = round(_time.monotonic() - t0, 1)
+                summary[engine] = {"ok": True, "output": str(out_mp4), "elapsed_s": elapsed}
+            except Exception as exc:
+                elapsed = round(_time.monotonic() - t0, 1)
+                summary[engine] = {"ok": False, "error": str(exc), "elapsed_s": elapsed}
+        print(json.dumps(summary, indent=2))
+        return 0 if all(v.get("ok") for v in summary.values()) else 1
 
     if args.cmd == "train-lora":
         ds_dir = settings.data_dir / "datasets" / args.name

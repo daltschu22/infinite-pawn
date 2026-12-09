@@ -34,6 +34,9 @@ if [ -d "$NODES/ComfyUI-WanVideoWrapper/.git" ]; then
 else
   git clone --depth 1 https://github.com/kijai/ComfyUI-WanVideoWrapper.git "$NODES/ComfyUI-WanVideoWrapper"
 fi
+if [ -f "$HOME/spark-comfyui/comfyui-nodes.list" ] && ! grep -q "ComfyUI-WanVideoWrapper" "$HOME/spark-comfyui/comfyui-nodes.list"; then
+  echo "https://github.com/kijai/ComfyUI-WanVideoWrapper.git" >> "$HOME/spark-comfyui/comfyui-nodes.list"
+fi
 
 echo "==> Downloading Wan2.1 I2V 14B 480p (bf16), CLIP Vision H, UMT5, and Wan 2.1 VAE..."
 hf download Comfy-Org/Wan_2.1_ComfyUI_repackaged \
