@@ -71,7 +71,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ds.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
     p_ds.add_argument("--name", default="pawn_stars_v1", help="Dataset directory name under data/datasets/.")
     p_ds.add_argument("--trigger", default="pawnstars_tv", help="LoRA trigger token.")
-    p_ds.add_argument("--max-clips", type=int, default=64, help="Maximum training clips to extract.")
+    p_ds.add_argument("--max-clips", type=int, default=80, help="Maximum training clips to extract.")
+    p_ds.add_argument("--max-episodes", type=int, default=16, help="Max episodes to sample evenly across seasons.")
+    p_ds.add_argument("--workers", type=int, default=6, help="Parallel FFmpeg scan/export workers.")
     p_ds.add_argument("--width", type=int, default=928)
     p_ds.add_argument("--height", type=int, default=512)
 
@@ -172,6 +174,8 @@ def main(argv: list[str] | None = None) -> int:
             out_dir,
             trigger=args.trigger,
             max_clips=args.max_clips,
+            max_episodes=args.max_episodes,
+            workers=args.workers,
             width=args.width,
             height=args.height,
         )

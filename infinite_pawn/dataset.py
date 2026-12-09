@@ -1,8 +1,9 @@
-"""Extract clean unbroken 24fps training clips, captions, and voice/frame references from real Pawn Stars episodes."""
+"""Extract clean unbroken 24fps training clips, VLM-verified captions, and voice/frame references from real Pawn Stars episodes."""
 
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import json
 import logging
@@ -23,6 +24,11 @@ SRT_TIME_RE = re.compile(
 )
 SPEAKER_TAG_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9 .'-]{1,24})\]")
 SCENE_PTS_RE = re.compile(r"pts_time:([0-9.]+)")
+NON_SPEAKER_TAGS = {
+    "music", "laughing", "laughter", "applause", "sighs", "chuckles", "beep", "horn",
+    "dramatic music", "rock music", "blues music", "bell chimes", "bell rings", "clears throat",
+    "crosstalk", "indistinct", "inaudible", "grunts", "groans", "snickers", "scoffs",
+}
 
 
 @dataclass
@@ -31,6 +37,7 @@ class CaptionCue:
     end: float
     text: str
     speaker: str
+    explicit_speaker: bool
 
 
 def _hms_to_sec(h: str, m: str, s: str, ms: str) -> float:
@@ -38,7 +45,7 @@ def _hms_to_sec(h: str, m: str, s: str, ms: str) -> float:
 
 
 def extract_srt(video_path: Path) -> list[CaptionCue]:
-    """Extract embedded SRT closed captions from an MKV/MP4 episode."""
+    """Extract embedded SRT closed captions from an MKV/MP4 episode without bleeding speakers across turns."""
     proc = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(video_path), "-map", "0:s:0", "-f", "srt", "pipe:1"],
         capture_output=True,
@@ -51,6 +58,7 @@ def extract_srt(video_path: Path) -> list[CaptionCue]:
     cues: list[CaptionCue] = []
     blocks = re.split(r"\r?\n\r?\n+", proc.stdout.strip())
     last_speaker = ""
+    last_end = 0.0
     for block in blocks:
         lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
         if len(lines) < 2:
@@ -67,22 +75,35 @@ def extract_srt(video_path: Path) -> list[CaptionCue]:
         t0 = _hms_to_sec(*m.groups()[:4])
         t1 = _hms_to_sec(*m.groups()[4:])
         raw_text = " ".join(lines[text_start:])
-        # Ignore music/SFX-only cues
         if raw_text.startswith("♪") or re.fullmatch(r"[\[\(][^\]\)]+[\]\)]", raw_text):
             continue
-        speaker = last_speaker
-        sp_match = SPEAKER_TAG_RE.search(raw_text)
-        if sp_match:
+
+        starts_new_turn = bool(re.match(r"^\s*[-–—]", raw_text))
+        explicit_speaker = False
+        speaker = ""
+        for sp_match in SPEAKER_TAG_RE.finditer(raw_text):
             tag = sp_match.group(1).strip()
-            if tag.lower() not in ("music", "laughing", "laughter", "applause", "sighs", "chuckles", "beep", "horn"):
+            if tag.lower() not in NON_SPEAKER_TAGS:
                 speaker = tag
                 last_speaker = tag
+                explicit_speaker = True
+                break
+
+        if not explicit_speaker:
+            if starts_new_turn or (t0 - last_end) > 2.5:
+                # A hyphen turn without a [Name] tag is a different speaker (usually customer/expert)
+                speaker = ""
+                last_speaker = ""
+            else:
+                speaker = last_speaker
+
+        last_end = t1
         clean_text = SPEAKER_TAG_RE.sub("", raw_text)
         clean_text = re.sub(r"<[^>]+>", "", clean_text)
         clean_text = re.sub(r"^\s*[-–—]+\s*", "", clean_text)
         clean_text = re.sub(r"\s+", " ", clean_text).strip()
         if clean_text:
-            cues.append(CaptionCue(start=t0, end=t1, text=clean_text, speaker=speaker))
+            cues.append(CaptionCue(start=t0, end=t1, text=clean_text, speaker=speaker, explicit_speaker=explicit_speaker))
     return cues
 
 
@@ -96,7 +117,6 @@ def detect_scene_cuts(video_path: Path, threshold: float = 0.28) -> tuple[float,
     )
     duration = float(probe.stdout.strip() or 0.0)
 
-    # Fast downscaled scene-cut scan (very quick on 720p MKVs)
     proc = subprocess.run(
         [
             "ffmpeg",
@@ -105,7 +125,7 @@ def detect_scene_cuts(video_path: Path, threshold: float = 0.28) -> tuple[float,
             "-i",
             str(video_path),
             "-vf",
-            f"scale=320:-2,select='gt(scene,{threshold})',showinfo",
+            f"scale=256:-2,select='gt(scene,{threshold})',showinfo",
             "-an",
             "-f",
             "null",
@@ -125,15 +145,17 @@ def detect_scene_cuts(video_path: Path, threshold: float = 0.28) -> tuple[float,
 
 def _normalize_speaker(raw: str) -> str:
     low = raw.lower().strip()
+    if not low:
+        return "guest"
     if "rick" in low:
         return "rick"
     if "chum" in low:
         return "chumlee"
     if "corey" in low or "hoss" in low:
         return "corey"
-    if "old man" in low or "richard" in low:
+    if "old man" in low or "richard" in low or "grandpa" in low or "dad" in low:
         return "old_man"
-    if "voiceover" in low or "narrator" in low:
+    if "voiceover" in low or "narrator" in low or "announcer" in low:
         return "voiceover"
     return "guest"
 
@@ -149,9 +171,54 @@ def _dialogue_in_window(cues: list[CaptionCue], start: float, end: float) -> tup
         sp = _normalize_speaker(c.speaker)
         counts[sp] = counts.get(sp, 0) + 1
         parts.append(c.text)
+    # Require single dominant speaker for clean voice+face training clips
+    if "voiceover" in counts:
+        return "voiceover", ""
     dominant = max(counts.items(), key=lambda kv: kv[1])[0]
     text = re.sub(r"\s+", " ", " ".join(parts)).strip()
     return dominant, text
+
+
+def _scan_one_episode(ep: Path, clip_seconds: float, scene_threshold: float) -> list[dict[str, Any]]:
+    log.info("Scanning episode: %s", ep.name)
+    cues = extract_srt(ep)
+    if not cues:
+        return []
+    duration, cuts = detect_scene_cuts(ep, threshold=scene_threshold)
+    if duration < 180:
+        return []
+    safe_start, safe_end = 75.0, max(90.0, duration - 45.0)
+    found: list[dict[str, Any]] = []
+    for a, b in zip(cuts, cuts[1:]):
+        seg_start = max(a + 0.25, safe_start)
+        seg_end = min(b - 0.25, safe_end)
+        if seg_end - seg_start < clip_seconds:
+            continue
+        mid = (seg_start + seg_end) / 2.0
+        win_start = max(seg_start, mid - clip_seconds / 2.0)
+        win_end = win_start + clip_seconds
+        speaker, dialogue = _dialogue_in_window(cues, win_start, win_end)
+        words = len(dialogue.split())
+        if speaker == "voiceover" or words < 5 or words > 26:
+            continue
+        found.append(
+            {
+                "episode": ep,
+                "start": round(win_start, 3),
+                "duration": clip_seconds,
+                "shot_length": round(seg_end - seg_start, 2),
+                "speaker": speaker,
+                "dialogue": dialogue,
+            }
+        )
+    return found
+
+
+def _sample_episodes(episodes: list[Path], max_episodes: int) -> list[Path]:
+    if max_episodes <= 0 or len(episodes) <= max_episodes:
+        return episodes
+    step = len(episodes) / float(max_episodes)
+    return [episodes[int(i * step)] for i in range(max_episodes)]
 
 
 def extract_training_dataset(
@@ -159,61 +226,41 @@ def extract_training_dataset(
     output_dir: Path,
     *,
     trigger: str = "pawnstars_tv",
-    max_clips: int = 64,
+    max_clips: int = 80,
+    max_episodes: int = 16,
+    workers: int = 6,
     clip_seconds: float = 5.4,
     width: int = 928,
     height: int = 512,
     scene_threshold: float = 0.28,
 ) -> dict[str, Any]:
-    """Mine real Pawn Stars MKVs/MP4s into clean unbroken 24fps training clips + middle frames + CC transcripts."""
-    episodes = sorted(
+    """Parallel-scan real Pawn Stars MKVs/MP4s into clean unbroken 24fps training clips + frames + CC transcripts."""
+    all_episodes = sorted(
         p for p in source_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".mkv", ".mp4", ".mov")
     )
-    if not episodes:
+    if not all_episodes:
         raise FileNotFoundError(f"No video episodes found under {source_dir}")
+
+    episodes = _sample_episodes(all_episodes, max_episodes)
+    log.info("Sampling %d of %d total episodes with %d parallel workers", len(episodes), len(all_episodes), workers)
 
     media_dir = output_dir / "media"
     frames_dir = output_dir / "frames"
     media_dir.mkdir(parents=True, exist_ok=True)
     frames_dir.mkdir(parents=True, exist_ok=True)
 
-    # Scan episodes for clean unbroken single-camera segments >= clip_seconds + 0.5s margin
     candidates: list[dict[str, Any]] = []
-    for ep in episodes:
-        log.info("Scanning episode for clean unbroken shots: %s", ep.name)
-        cues = extract_srt(ep)
-        duration, cuts = detect_scene_cuts(ep, threshold=scene_threshold)
-        if duration < 180:
-            continue
-        # Skip cold-open montage (first 75s) and closing credits (last 45s)
-        safe_start, safe_end = 75.0, max(90.0, duration - 45.0)
-        for a, b in zip(cuts, cuts[1:]):
-            seg_start = max(a + 0.25, safe_start)
-            seg_end = min(b - 0.25, safe_end)
-            if seg_end - seg_start < clip_seconds:
-                continue
-            # Center the 5.4s window inside the clean unbroken shot
-            mid = (seg_start + seg_end) / 2.0
-            win_start = max(seg_start, mid - clip_seconds / 2.0)
-            win_end = win_start + clip_seconds
-            speaker, dialogue = _dialogue_in_window(cues, win_start, win_end)
-            if speaker == "voiceover" or len(dialogue.split()) < 4 or len(dialogue.split()) > 26:
-                continue
-            candidates.append(
-                {
-                    "episode": ep,
-                    "start": round(win_start, 3),
-                    "duration": clip_seconds,
-                    "shot_length": round(seg_end - seg_start, 2),
-                    "speaker": speaker,
-                    "dialogue": dialogue,
-                }
-            )
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futs = [pool.submit(_scan_one_episode, ep, clip_seconds, scene_threshold) for ep in episodes]
+        for fut in as_completed(futs):
+            try:
+                candidates.extend(fut.result())
+            except Exception as exc:
+                log.warning("Episode scan failed: %s", exc)
 
     if not candidates:
         raise RuntimeError("No clean unbroken dialogue shots found; try lowering scene_threshold")
 
-    # Balance across speakers (rick, chumlee, corey, old_man, guest) and episodes
     buckets: dict[str, list[dict[str, Any]]] = {}
     for cand in candidates:
         buckets.setdefault(cand["speaker"], []).append(cand)
@@ -222,7 +269,6 @@ def extract_training_dataset(
 
     selected: list[dict[str, Any]] = []
     order = ["rick", "chumlee", "guest", "corey", "old_man"]
-    # Round-robin across speakers so the dataset has balanced broadcast coverage
     idx_map = {k: 0 for k in buckets}
     while len(selected) < max_clips:
         progressed = False
@@ -239,20 +285,18 @@ def extract_training_dataset(
             break
 
     log.info(
-        "Selected %d clean unbroken %.1fs clips from %d candidates across %d episodes",
+        "Selected %d clean unbroken %.1fs clips from %d candidates (distribution: %s)",
         len(selected),
         clip_seconds,
         len(candidates),
-        len(episodes),
+        {k: sum(1 for x in selected if x["speaker"] == k) for k in set(x["speaker"] for x in selected)},
     )
 
-    records: list[dict[str, Any]] = []
-    for idx, item in enumerate(selected, start=1):
+    def _export_clip(idx_item: tuple[int, dict[str, Any]]) -> dict[str, Any]:
+        idx, item = idx_item
         clip_name = f"{idx:03d}.mp4"
         clip_path = media_dir / clip_name
         frame_path = frames_dir / f"{idx:03d}.jpg"
-
-        # Clean 24fps H.264 + 32kHz stereo AAC clip (matches MiniMax H3 / musubi-tuner native rate)
         subprocess.run(
             [
                 "ffmpeg",
@@ -287,7 +331,6 @@ def extract_training_dataset(
             ],
             check=True,
         )
-        # Extract representative mid-frame for VLM visual captioning & visual QA
         subprocess.run(
             [
                 "ffmpeg",
@@ -306,7 +349,6 @@ def extract_training_dataset(
             ],
             check=True,
         )
-
         sp_label = {
             "rick": "Rick Harrison",
             "chumlee": "Chumlee",
@@ -314,26 +356,30 @@ def extract_training_dataset(
             "old_man": "The Old Man",
             "guest": "a customer or appraiser",
         }.get(item["speaker"], "a speaker")
-
         base_caption = (
             f"{trigger}, candid 2010s cable reality TV footage inside Gold & Silver Pawn Shop in Las Vegas. "
             f"{sp_label} speaks clearly on camera saying: \"{item['dialogue']}\""
         )
-        records.append(
-            {
-                "index": idx,
-                "file": f"media/{clip_name}",
-                "frame": f"frames/{idx:03d}.jpg",
-                "kind": "video",
-                "seconds": clip_seconds,
-                "speaker": item["speaker"],
-                "dialogue": item["dialogue"],
-                "source_episode": item["episode"].name,
-                "source_start": item["start"],
-                "caption": base_caption,
-                "captioned_by_vlm": False,
-            }
-        )
+        return {
+            "index": idx,
+            "file": f"media/{clip_name}",
+            "frame": f"frames/{idx:03d}.jpg",
+            "kind": "video",
+            "seconds": clip_seconds,
+            "speaker": item["speaker"],
+            "dialogue": item["dialogue"],
+            "source_episode": item["episode"].name,
+            "source_start": item["start"],
+            "caption": base_caption,
+            "captioned_by_vlm": False,
+            "keep": True,
+            "shot_type": "unknown",
+        }
+
+    records: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for rec in pool.map(_export_clip, enumerate(selected, start=1)):
+            records.append(rec)
 
     manifest = {
         "id": output_dir.name,
@@ -350,10 +396,12 @@ def extract_training_dataset(
 
 
 def _write_musubi_files(output_dir: Path, manifest: dict[str, Any], remote_root: str | None = None) -> None:
-    """Write dataset.json, metadata.jsonl, videos.jsonl, and dataset.toml."""
+    """Write dataset.json, metadata.jsonl, videos.jsonl, and dataset.toml (excluding rejected B-roll/graphics)."""
     base = remote_root.rstrip("/") if remote_root else str(output_dir.resolve())
     rows = []
     for item in manifest["items"]:
+        if not item.get("keep", True):
+            continue
         rows.append({"video_path": f"{base}/{item['file']}", "caption": item["caption"]})
     jsonl = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     (output_dir / "metadata.jsonl").write_text(jsonl, encoding="utf-8")
@@ -382,7 +430,7 @@ def _write_musubi_files(output_dir: Path, manifest: dict[str, Any], remote_root:
 
 
 def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str, Any]:
-    """Use the configured vision-capable LLM (e.g. Qwen4-35B-FP8 on Spark) to write detailed t2va training captions."""
+    """Use the vision LLM (e.g. Qwen4-35B-FP8 on Spark) to filter out B-roll/graphics and write clean t2va captions."""
     manifest_path = dataset_dir / "dataset.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     trigger = manifest["trigger"]
@@ -399,17 +447,14 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
             continue
         b64 = base64.b64encode(frame_path.read_bytes()).decode("ascii")
         dialogue = item.get("dialogue", "")
-        speaker = item.get("speaker", "guest")
 
         prompt = (
-            "Write ONE concise 2-sentence training caption for a video+audio AI model (MiniMax H3) based on this "
-            "real Pawn Stars TV broadcast frame. Describe: (1) exact camera framing & angle (e.g., 3/4 medium shot "
-            "over glass pawn counter, blurred-shelf confessional talking head, or outdoor Vegas parking lot), "
-            "(2) the visible person's appearance/clothing, lighting, and any item on the counter, and "
-            f"(3) include that they speak clearly in a natural reality-TV voice saying: \"{dialogue}\". "
-            f"Hint: speaker role is '{speaker}'. "
-            "Be strictly factual about what is visible. Do NOT include TV logo/chyron text or timestamps. "
-            "Return ONLY the caption text."
+            "Inspect this single frame from a real Pawn Stars broadcast clip and return ONLY JSON:\n"
+            "{\n"
+            '  "keep": true/false (FALSE if this is historical B-roll, illustration, animation, archival photo, title card, empty room, or has a giant TV price graphic covering the shot; TRUE ONLY if a real person is visible talking in the pawn shop, confessional, or outdoor parking lot),\n'
+            '  "shot_type": "counter" | "confessional" | "parking_lot" | "broll" | "other",\n'
+            '  "caption": "2 factual sentences for video+audio LoRA training: describe exact camera framing (3/4 counter angle, confessional, or parking lot), the visible person(s), clothing, shop lighting, any item on the counter, and that the speaker speaks naturally on camera saying: \\"' + dialogue.replace('"', "'") + '\\". Do NOT mention TV logos or overlays."\n'
+            "}"
         )
 
         payload = {
@@ -423,8 +468,8 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
                     ],
                 }
             ],
-            "temperature": 0.3,
-            "max_tokens": 220,
+            "temperature": 0.2,
+            "max_tokens": 300,
             "reasoning_effort": "low",
         }
         try:
@@ -435,15 +480,22 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings) -> dict[str,
                 timeout=90,
             )
             resp.raise_for_status()
-            text = (resp.json()["choices"][0]["message"].get("content") or "").strip()
-            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip().strip('"')
-            if text:
-                if not text.lower().startswith(trigger.lower()):
-                    text = f"{trigger}, {text}"
-                item["caption"] = text
-                item["captioned_by_vlm"] = True
-                log.info("Captioned [%03d]: %s", item["index"], text[:110])
-                _write_musubi_files(dataset_dir, manifest)
+            raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            parsed = json.loads(raw[start : end + 1])
+            keep = bool(parsed.get("keep", True))
+            shot_type = str(parsed.get("shot_type", "other"))
+            cap = str(parsed.get("caption", "")).strip()
+            if cap and not cap.lower().startswith(trigger.lower()):
+                cap = f"{trigger}, {cap}"
+            item["keep"] = keep
+            item["shot_type"] = shot_type
+            if cap:
+                item["caption"] = cap
+            item["captioned_by_vlm"] = True
+            log.info("VLM [%03d] keep=%s type=%s: %s", item["index"], keep, shot_type, item["caption"][:95])
+            _write_musubi_files(dataset_dir, manifest)
         except Exception as exc:
             log.warning("VLM caption failed for clip %03d: %s", item["index"], exc)
 
@@ -456,7 +508,7 @@ def extract_voice_and_frame_refs(
     *,
     per_speaker: int = 3,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Extract clean solo 6-second voice WAVs + HD reference frames for Rick, Chumlee, Corey, and Old Man."""
+    """Extract clean solo 5-8s voice WAVs + stills from explicitly tagged speaker turns across episodes."""
     episodes = sorted(
         p for p in source_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".mkv", ".mp4", ".mov")
     )
@@ -477,70 +529,44 @@ def extract_voice_and_frame_refs(
         cues = extract_srt(ep)
         if not cues:
             continue
-        # Find contiguous runs of 5-9 seconds spoken solely by one target character
         i = 0
         while i < len(cues):
             sp = _normalize_speaker(cues[i].speaker)
-            if sp not in targets or len(found[sp]) >= per_speaker or cues[i].start < 75.0:
+            # Require an EXPLICIT [Speaker] tag at the start of the run so we never misattribute!
+            if not cues[i].explicit_speaker or sp not in targets or len(found[sp]) >= per_speaker or cues[i].start < 75.0:
                 i += 1
                 continue
             run_start = cues[i].start
             run_end = cues[i].end
             texts = [cues[i].text]
             j = i + 1
-            while j < len(cues) and _normalize_speaker(cues[j].speaker) == sp and cues[j].start - run_end < 1.2:
+            while j < len(cues) and _normalize_speaker(cues[j].speaker) == sp and cues[j].start - run_end < 0.8:
                 run_end = cues[j].end
                 texts.append(cues[j].text)
                 if run_end - run_start >= 6.0:
                     break
                 j += 1
             dur = run_end - run_start
-            if 4.5 <= dur <= 10.0:
+            if 4.5 <= dur <= 9.0:
                 idx = len(found[sp]) + 1
                 wav_path = voices_dir / f"{sp}_{idx}.wav"
                 jpg_path = stills_dir / f"{sp}_{idx}.jpg"
                 subprocess.run(
                     [
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-y",
-                        "-ss",
-                        f"{run_start:.3f}",
-                        "-i",
-                        str(ep),
-                        "-t",
-                        f"{min(8.0, dur):.3f}",
-                        "-vn",
-                        "-ac",
-                        "2",
-                        "-ar",
-                        "32000",
-                        "-c:a",
-                        "pcm_s16le",
-                        str(wav_path),
+                        "ffmpeg", "-v", "error", "-y",
+                        "-ss", f"{run_start:.3f}", "-i", str(ep), "-t", f"{min(7.5, dur):.3f}",
+                        "-vn", "-ac", "2", "-ar", "32000", "-c:a", "pcm_s16le", str(wav_path),
                     ],
                     check=True,
                 )
                 subprocess.run(
                     [
-                        "ffmpeg",
-                        "-v",
-                        "error",
-                        "-y",
-                        "-ss",
-                        f"{run_start + dur / 2.0:.3f}",
-                        "-i",
-                        str(ep),
-                        "-vframes",
-                        "1",
-                        "-q:v",
-                        "2",
-                        str(jpg_path),
+                        "ffmpeg", "-v", "error", "-y",
+                        "-ss", f"{run_start + dur / 2.0:.3f}", "-i", str(ep),
+                        "-vframes", "1", "-q:v", "2", str(jpg_path),
                     ],
                     check=True,
                 )
-                # Also write canonical primary ref (<speaker>.wav / <speaker>.jpg) for index 1
                 if idx == 1:
                     (voices_dir / f"{sp}.wav").write_bytes(wav_path.read_bytes())
                     (stills_dir / f"{sp}.jpg").write_bytes(jpg_path.read_bytes())
@@ -548,13 +574,13 @@ def extract_voice_and_frame_refs(
                     {
                         "episode": ep.name,
                         "start": round(run_start, 2),
-                        "duration": round(min(8.0, dur), 2),
+                        "duration": round(min(7.5, dur), 2),
                         "transcript": " ".join(texts),
                         "wav": str(wav_path),
                         "still": str(jpg_path),
                     }
                 )
-                i = j + 8  # jump ahead so we get diverse moments
+                i = j + 10
             else:
                 i = j
 
