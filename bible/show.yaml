@@ -6,35 +6,35 @@ show:
   channel_number: "CH 42"
   tagline: "BEST I CAN DO IS $14 — 24/7 GENERATIVE PAWN TV"
   visual_style: >-
-    Candid 2010s American cable reality television aesthetic, handheld ENG broadcast camera,
-    slightly harsh overhead fluorescent shop lighting, natural skin texture, shallow depth of field,
-    no cinematic color grading, authentic Las Vegas pawn shop documentary feel.
+    Raw unretouched 2010s American cable documentary television footage shot on a broadcast ENG
+    camcorder with an 85mm telephoto zoom lens, soft natural shallow depth-of-field bokeh background,
+    warm mixed indoor tungsten and overhead shop lights, authentic skin texture, slight broadcast
+    grain, zero studio glamour lighting, zero text overlays, zero illustration or CGI look.
 
 sets:
   counter_wide:
-    description: "Main glass display counter inside Gold & Aluminum Pawn Shop"
+    description: "Three-quarter broadcast view behind the glass jewelry counter inside the pawn shop"
     prompt: >-
-      Wide interior shot of a bustling Las Vegas pawn shop counter. Long glass display case filled
-      with vintage watches, brass trinkets, antique memorabilia, neon beer signs, guitars and framed
-      sports jerseys covering wood-paneled walls in the background. A black velvet appraisal mat sits
-      on top of the glass counter. Bright overhead fluorescent reality-TV lighting, candid handheld
-      broadcast camera aesthetic, sharp focus, no people in frame.
+      Raw documentary broadcast television photograph from a three-quarter side angle looking across
+      a narrow glass jewelry display counter inside a real Las Vegas pawn shop. Warm oak wood
+      cabinetry, dimly lit glass showcases, brass lamps and framed memorabilia heavily blurred in
+      soft shallow depth-of-field bokeh in the background. Natural handheld ENG TV camera, warm
+      realistic indoor shop lighting, real glass reflections, no people in frame.
 
   confessional:
-    description: "Talking-head interview spot with blurred pawn shop shelves behind"
+    description: "Tight reality-TV confessional interview spot with creamy blurred shop bokeh"
     prompt: >-
-      Empty reality TV confessional interview background inside a cluttered Las Vegas pawn shop,
-      warm brass lamps, antique guitars, neon signs and wooden display shelves softly blurred in
-      shallow depth of field bokeh, medium close-up camera framing, authentic 2010s cable TV
-      interview lighting, no people in frame.
+      Raw documentary television interview background inside a warm cluttered Las Vegas pawn shop,
+      antique guitars, warm tungsten lamps and wooden display shelves heavily out of focus in smooth
+      shallow depth-of-field bokeh, authentic broadcast camera look, no people in frame.
 
   parking_lot:
-    description: "Sun-bleached Las Vegas parking lot right outside the pawn shop"
+    description: "Tight outdoor Las Vegas parking-lot exit interview backdrop"
     prompt: >-
-      Bright sun-bleached Las Vegas asphalt parking lot outside a beige stucco pawn shop building
-      with bold gold and black signage reading GOLD AND ALUMINUM PAWN, palm trees, parked sedans,
-      harsh midday Mojave desert sunlight, slight lens flare, candid handheld cable reality TV
-      outdoor camera aesthetic, no people in frame.
+      Raw outdoor documentary television photograph of a bright sun-bleached Las Vegas parking lot
+      with palm trees, parked cars, and a tan stucco storefront heavily blurred out of focus in
+      shallow depth-of-field bokeh behind, harsh midday Mojave desert sunlight, candid ENG TV camera,
+      no legible text or signs, no people in frame.
 
 cast:
   brick:

@@ -5,16 +5,20 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from pathlib import Path
 import sys
 
 import uvicorn
 
 from .backends import create_backend
+from .backends.spark_studio import SparkStudioBackend
 from .config import Settings, load_show_bible
+from .dataset import caption_dataset_with_vlm, extract_training_dataset, extract_voice_and_frame_refs
 from .db import Store
 from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
 from .server import create_app
+from .trainer import sync_and_train_lora
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -62,6 +66,32 @@ def main(argv: list[str] | None = None) -> int:
     p_sub.add_argument("--notes", default="", help="Optional ridiculous backstory.")
 
     sub.add_parser("status", help="Show database counts, shop ledger, and Spark mode status.")
+
+    p_ds = sub.add_parser("extract-dataset", help="Slice clean unbroken 24fps training clips + CC dialogue from real TV episodes.")
+    p_ds.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
+    p_ds.add_argument("--name", default="pawn_stars_v1", help="Dataset directory name under data/datasets/.")
+    p_ds.add_argument("--trigger", default="pawnstars_tv", help="LoRA trigger token.")
+    p_ds.add_argument("--max-clips", type=int, default=64, help="Maximum training clips to extract.")
+    p_ds.add_argument("--width", type=int, default=928)
+    p_ds.add_argument("--height", type=int, default=512)
+
+    p_cap = sub.add_parser("caption-dataset", help="Auto-caption extracted dataset clips with the vision LLM (e.g. Qwen4).")
+    p_cap.add_argument("--name", default="pawn_stars_v1", help="Dataset directory name under data/datasets/.")
+
+    p_refs = sub.add_parser("extract-refs", help="Extract clean solo voice WAVs and broadcast stills from real TV episodes.")
+    p_refs.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
+    p_refs.add_argument("--per-speaker", type=int, default=3)
+
+    p_train = sub.add_parser("train-lora", help="Sync dataset to DGX Spark and train a MiniMax H3 t2va LoRA via musubi-tuner.")
+    p_train.add_argument("--name", default="pawn_stars_v1", help="Dataset/LoRA ID.")
+    p_train.add_argument("--trigger", default="pawnstars_tv")
+    p_train.add_argument("--steps", type=int, default=400)
+    p_train.add_argument("--rank", type=int, default=16)
+    p_train.add_argument("--size", choices=("small", "standard"), default="small")
+    p_train.add_argument("--save-every", type=int, default=100)
+    p_train.add_argument("--resume", action="store_true")
+
+    sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
 
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
@@ -133,6 +163,64 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.cmd == "extract-dataset":
+        out_dir = settings.data_dir / "datasets" / args.name
+        manifest = extract_training_dataset(
+            Path(args.source_dir),
+            out_dir,
+            trigger=args.trigger,
+            max_clips=args.max_clips,
+            width=args.width,
+            height=args.height,
+        )
+        print(json.dumps({"dataset_dir": str(out_dir), "clips": len(manifest["items"])}, indent=2))
+        return 0
+
+    if args.cmd == "caption-dataset":
+        ds_dir = settings.data_dir / "datasets" / args.name
+        manifest = caption_dataset_with_vlm(ds_dir, settings)
+        done = sum(1 for it in manifest["items"] if it.get("captioned_by_vlm"))
+        print(json.dumps({"dataset_dir": str(ds_dir), "captioned": done, "total": len(manifest["items"])}, indent=2))
+        return 0
+
+    if args.cmd == "extract-refs":
+        refs_dir = settings.bible_assets_dir
+        found = extract_voice_and_frame_refs(Path(args.source_dir), refs_dir, per_speaker=args.per_speaker)
+        print(json.dumps({k: len(v) for k, v in found.items()}, indent=2))
+        return 0
+
+    if args.cmd == "train-lora":
+        ds_dir = settings.data_dir / "datasets" / args.name
+        lora_path = sync_and_train_lora(
+            settings,
+            ds_dir,
+            lora_id=args.name,
+            name=f"Infinite Pawn ({args.name})",
+            trigger=args.trigger,
+            steps=args.steps,
+            rank=args.rank,
+            size=args.size,
+            save_every=args.save_every,
+            resume=args.resume,
+        )
+        print(json.dumps({"lora_path_on_spark": str(lora_path)}, indent=2))
+        return 0
+
+    if args.cmd == "gen-music":
+        backend = create_backend(settings)
+        if not isinstance(backend, SparkStudioBackend):
+            print("gen-music requires PAWN_VIDEO_BACKEND=spark_studio", file=sys.stderr)
+            return 1
+        out_wav = settings.audio_fx_dir / "blues_bumper_music3.wav"
+        backend.generate_music(
+            "Gritty upbeat Las Vegas classic rock blues guitar riff, punchy electric slide guitar and drums, reality TV show bumper instrumental, no vocals",
+            out_wav,
+            seconds=10.0,
+            seed=42,
+        )
+        print(json.dumps({"music_wav": str(out_wav)}, indent=2))
         return 0
 
     return 1

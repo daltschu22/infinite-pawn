@@ -556,35 +556,40 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             item_clause = ""
             if cfg["include_item"]:
                 if beat == "exit_interview":
-                    item_clause = f" carrying the exact object from image {img_num} ({item_name}) in their hands"
+                    item_clause = f" casually holding the exact object from image {img_num} ({item_name})"
                 else:
                     item_clause = (
-                        f" with the exact object from image {img_num} ({item_name}) resting prominently "
-                        f"on the black velvet appraisal mat on the glass counter in the foreground"
+                        f" with the exact object from image {img_num} ({item_name}) resting naturally "
+                        f"on the narrow glass display counter between them"
                     )
 
             if cfg["set_name"] == "confessional":
                 scene_clause = (
-                    f"Place {ref_parts[0]} in a medium close-up talking-head confessional interview "
-                    f"in front of the blurred pawn shop shelves from image 1, facing slightly off-camera "
-                    f"speaking naturally."
+                    f"Candid broadcast television confessional interview frame of {ref_parts[0]} "
+                    f"from chest up against the softly blurred pawn shop bokeh background from image 1, "
+                    f"angled slightly 15 degrees off-camera speaking naturally to an unseen producer."
                 )
             elif cfg["set_name"] == "parking_lot":
                 scene_clause = (
-                    f"Place {ref_parts[0]} standing outdoors in the bright sun-bleached Las Vegas "
-                    f"parking lot from image 1{item_clause}, squinting slightly in harsh desert sunlight "
-                    f"while talking to an off-camera reality-TV interviewer."
+                    f"Tight waist-up handheld broadcast television outdoor interview of {ref_parts[0]} "
+                    f"in the bright Las Vegas parking lot from image 1{item_clause}, building and palm trees "
+                    f"heavily blurred out of focus behind them, talking slightly off-camera."
                 )
             elif len(ref_parts) >= 2:
                 scene_clause = (
-                    f"Place {ref_parts[0]} and {ref_parts[1]} standing together behind the glass pawn shop "
-                    f"counter from image 1{item_clause}. {action}"
+                    f"Candid three-quarter broadcast reality-TV shot inside the pawn shop from image 1 "
+                    f"showing {ref_parts[0]} and {ref_parts[1]} standing together behind the narrow glass "
+                    f"jewelry counter{item_clause}, looking angled toward the customer off-frame (not into the lens). {action}"
                 )
             else:
-                position = "standing behind the glass counter" if speaker in ("brick", "chumbo", "pops") else "standing at the glass counter"
+                position = (
+                    "behind the narrow glass display counter angled 3/4 toward the customer off-frame"
+                    if speaker in ("brick", "chumbo", "pops")
+                    else "on the customer side of the narrow glass counter angled 3/4 toward the pawn owner off-frame"
+                )
                 scene_clause = (
-                    f"Place {ref_parts[0]} {position} in the Las Vegas pawn shop from image 1"
-                    f"{item_clause}. {action}"
+                    f"Candid three-quarter broadcast reality-TV shot inside the pawn shop from image 1 "
+                    f"showing {ref_parts[0]} standing {position}{item_clause}, looking across the counter (not at the camera). {action}"
                 )
 
             keyframe_prompt = f"{scene_clause} {camera}. {style}"

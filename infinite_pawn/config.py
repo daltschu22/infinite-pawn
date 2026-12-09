@@ -62,6 +62,10 @@ class Settings:
 
     # Video/image backend ("spark_studio" or "comfyui")
     video_backend: str = "spark_studio"
+    image_model: str = "flux3k-fast"  # flux3k-fast | flux3k-full | qwen
+    video_mode: str = "fasth3"  # fasth3 | ref2va_turbo | ref2va_full
+    video_lora: str = ""  # optional LoRA spec e.g. /path/to/pawn_stars_v1.safetensors:0.85
+    lora_trigger: str = ""  # optional trigger word e.g. pawnstars_tv
 
     # spark_studio settings
     spark_ssh: str = ""
@@ -135,6 +139,10 @@ class Settings:
             llm_model=os.environ.get("PAWN_LLM_MODEL", "spark"),
             llm_api_key=os.environ.get("PAWN_LLM_API_KEY", ""),
             video_backend=os.environ.get("PAWN_VIDEO_BACKEND", "spark_studio").strip().lower(),
+            image_model=os.environ.get("PAWN_IMAGE_MODEL", "flux3k-fast").strip().lower(),
+            video_mode=os.environ.get("PAWN_VIDEO_MODE", "fasth3").strip().lower(),
+            video_lora=os.environ.get("PAWN_VIDEO_LORA", "").strip(),
+            lora_trigger=os.environ.get("PAWN_LORA_TRIGGER", "").strip(),
             spark_ssh=os.environ.get("PAWN_SPARK_SSH", "").strip(),
             spark_studio_app=os.environ.get("PAWN_SPARK_STUDIO_APP", "/opt/imagination-studio/app"),
             spark_studio_env=os.environ.get("PAWN_SPARK_STUDIO_ENV", "/etc/default/spark-studio"),

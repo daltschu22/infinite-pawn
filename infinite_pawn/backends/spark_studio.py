@@ -98,6 +98,7 @@ class SparkStudioBackend(MediaBackend):
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
+        image_model = self.settings.image_model or "flux3k-fast"
         if self.is_remote:
             rdir = f"{self.remote_tmp}/img_{run_id}"
             rout = f"{rdir}/out.png"
@@ -106,6 +107,7 @@ class SparkStudioBackend(MediaBackend):
             script = (
                 f"cat <<'__PAWN_PROMPT__' > {shlex.quote(rprompt)}\n{prompt}\n__PAWN_PROMPT__\n"
                 f"{shlex.quote(self.python_bin)} spark/spark_generate.py image "
+                f"--model {shlex.quote(image_model)} "
                 f"--prompt-file {shlex.quote(rprompt)} "
                 f"--width {int(width)} --height {int(height)} "
                 f"--seed {int(seed)} -o {shlex.quote(rout)}"
@@ -127,6 +129,7 @@ class SparkStudioBackend(MediaBackend):
         try:
             script = (
                 f"{shlex.quote(self.python_bin)} spark/spark_generate.py image "
+                f"--model {shlex.quote(image_model)} "
                 f"--prompt-file {shlex.quote(str(prompt_file))} "
                 f"--width {int(width)} --height {int(height)} "
                 f"--seed {int(seed)} -o {shlex.quote(str(output_path))}"
@@ -151,6 +154,7 @@ class SparkStudioBackend(MediaBackend):
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         run_id = uuid.uuid4().hex[:8]
+        image_model = self.settings.image_model or "flux3k-fast"
         if self.is_remote:
             rdir = f"{self.remote_tmp}/edit_{run_id}"
             rout = f"{rdir}/out.png"
@@ -160,6 +164,7 @@ class SparkStudioBackend(MediaBackend):
                 img_flags = " ".join(f"--image {shlex.quote(rp)}" for rp in remote_refs)
                 script = (
                     f"{shlex.quote(self.python_bin)} spark/spark_edit.py "
+                    f"--model {shlex.quote(image_model)} "
                     f"{img_flags} "
                     f"--prompt {shlex.quote(prompt)} "
                     f"--width {int(width)} --height {int(height)} "
@@ -179,6 +184,7 @@ class SparkStudioBackend(MediaBackend):
         img_flags = " ".join(f"--image {shlex.quote(str(p))}" for p in reference_images)
         script = (
             f"{shlex.quote(self.python_bin)} spark/spark_edit.py "
+            f"--model {shlex.quote(image_model)} "
             f"{img_flags} "
             f"--prompt {shlex.quote(prompt)} "
             f"--width {int(width)} --height {int(height)} "
@@ -204,6 +210,34 @@ class SparkStudioBackend(MediaBackend):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         valid_frames = nearest_valid_frames(frames)
         run_id = uuid.uuid4().hex[:8]
+        vmode = self.settings.video_mode
+        lora_spec = self.settings.video_lora
+
+        def _build_flags(rprompt: str, rout: str, upload_fn) -> list[str]:
+            flags = [
+                f"--prompt-file {shlex.quote(rprompt)}",
+                f"--width {int(width)}",
+                f"--height {int(height)}",
+                f"--frames {int(valid_frames)}",
+                f"--seed {int(seed)}",
+                f"-o {shlex.quote(rout)}",
+            ]
+            if lora_spec:
+                flags.append(f"--lora {shlex.quote(lora_spec)}")
+            if ref_images or ref_audio:
+                ref_mode = "turbo" if vmode == "ref2va_turbo" else "full"
+                flags.append(f"--ref-mode {ref_mode}")
+                if ref_mode == "turbo":
+                    flags.append("--steps 4")
+                for rp in ref_images or []:
+                    flags.append(f"--ref {shlex.quote(upload_fn(rp))}")
+                if ref_audio:
+                    flags.append(f"--ref-audio {shlex.quote(upload_fn(ref_audio))}")
+            else:
+                flags.append(f"--steps {int(steps)}")
+                if first_frame:
+                    flags.append(f"--first-frame {shlex.quote(upload_fn(first_frame))}")
+            return flags
 
         if self.is_remote:
             rdir = f"{self.remote_tmp}/vid_{run_id}"
@@ -211,24 +245,7 @@ class SparkStudioBackend(MediaBackend):
             rprompt = f"{rdir}/prompt.txt"
             self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
             try:
-                flags = [
-                    f"--prompt-file {shlex.quote(rprompt)}",
-                    f"--width {int(width)}",
-                    f"--height {int(height)}",
-                    f"--frames {int(valid_frames)}",
-                    f"--seed {int(seed)}",
-                    f"-o {shlex.quote(rout)}",
-                ]
-                if ref_images or ref_audio:
-                    for rp in ref_images or []:
-                        flags.append(f"--ref {shlex.quote(self._upload(rp, rdir))}")
-                    if ref_audio:
-                        flags.append(f"--ref-audio {shlex.quote(self._upload(ref_audio, rdir))}")
-                else:
-                    flags.append(f"--steps {int(steps)}")
-                    if first_frame:
-                        flags.append(f"--first-frame {shlex.quote(self._upload(first_frame, rdir))}")
-
+                flags = _build_flags(rprompt, rout, lambda p: self._upload(p, rdir))
                 script = (
                     f"cat <<'__PAWN_PROMPT__' > {shlex.quote(rprompt)}\n{prompt}\n__PAWN_PROMPT__\n"
                     f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
@@ -247,26 +264,41 @@ class SparkStudioBackend(MediaBackend):
         prompt_file = output_path.with_suffix(".prompt.txt")
         prompt_file.write_text(prompt, encoding="utf-8")
         try:
-            flags = [
-                f"--prompt-file {shlex.quote(str(prompt_file))}",
-                f"--width {int(width)}",
-                f"--height {int(height)}",
-                f"--frames {int(valid_frames)}",
-                f"--seed {int(seed)}",
-                f"-o {shlex.quote(str(output_path))}",
-            ]
-            if ref_images or ref_audio:
-                for rp in ref_images or []:
-                    flags.append(f"--ref {shlex.quote(str(rp))}")
-                if ref_audio:
-                    flags.append(f"--ref-audio {shlex.quote(str(ref_audio))}")
-            else:
-                flags.append(f"--steps {int(steps)}")
-                if first_frame:
-                    flags.append(f"--first-frame {shlex.quote(str(first_frame))}")
-
+            flags = _build_flags(str(prompt_file), str(output_path), lambda p: str(p))
             script = f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
             self._run_shell(script, timeout=1800)
         finally:
             prompt_file.unlink(missing_ok=True)
+        return output_path
+
+    def generate_music(self, caption: str, output_path: Path, *, seconds: float = 12.0, seed: int = 7) -> Path:
+        """Generate authentic Vegas blues-rock bumper music using MiniMax Music 3 on DGX Spark."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        run_id = uuid.uuid4().hex[:8]
+        if self.is_remote:
+            rdir = f"{self.remote_tmp}/music_{run_id}"
+            rout = f"{rdir}/out.wav"
+            self._run_shell(f"mkdir -p {shlex.quote(rdir)}")
+            try:
+                script = (
+                    f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
+                    f"--caption {shlex.quote(caption)} --seconds {float(seconds):.1f} "
+                    f"--seed {int(seed)} -o {shlex.quote(rout)}"
+                )
+                self._run_shell(script, timeout=600)
+                self._download(rout, output_path)
+            finally:
+                subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", self.ssh_target, f"rm -rf {shlex.quote(rdir)}"],
+                    check=False,
+                    timeout=30,
+                )
+            return output_path
+
+        script = (
+            f"{shlex.quote(self.python_bin)} spark/spark_generate.py music "
+            f"--caption {shlex.quote(caption)} --seconds {float(seconds):.1f} "
+            f"--seed {int(seed)} -o {shlex.quote(str(output_path))}"
+        )
+        self._run_shell(script, timeout=600)
         return output_path

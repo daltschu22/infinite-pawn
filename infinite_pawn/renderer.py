@@ -20,21 +20,50 @@ def _stable_seed(key: str) -> int:
     return int.from_bytes(digest[:4], "big") % 2_000_000_000
 
 
-def build_video_prompt(shot: ShotSpec, script: EpisodeScript, bible: dict[str, Any]) -> str:
-    """Build a crisp FastH3 / MiniMax-H3 audio-visual talking prompt for a single 5-second shot."""
+def build_video_prompt(
+    shot: ShotSpec,
+    script: EpisodeScript,
+    bible: dict[str, Any],
+    *,
+    lora_trigger: str = "",
+    has_ref_audio: bool = False,
+    ref_image_count: int = 0,
+) -> str:
+    """Build a crisp FastH3 / MiniMax-H3 audio-visual talking prompt for a single 5-second broadcast shot."""
     ambient = {
-        "counter_wide": "Subtle indoor Las Vegas pawn shop fluorescent room tone, quiet murmur of distant shop ambience, no background music.",
+        "counter_wide": "Natural indoor Las Vegas pawn shop room tone, faint distant customer murmur, no background music.",
         "confessional": "Clean indoor lapel-mic reality TV interview audio, quiet room acoustics, no background music.",
-        "parking_lot": "Outdoor Las Vegas parking lot daytime ambience, faint distant desert street traffic and soft breeze, no music.",
+        "parking_lot": "Outdoor Las Vegas parking lot daytime ambience, faint distant street traffic and breeze, no music.",
     }.get(shot.set_name, "Clean reality TV documentary audio, no music.")
 
     dialogue_clean = shot.dialogue.replace('"', "'").strip()
+    trigger_prefix = f"{lora_trigger}, " if lora_trigger else ""
+
+    if shot.set_name == "counter_wide":
+        gaze = "Looking across the glass counter toward the other person off-frame (NOT staring straight into the camera lens)."
+    elif shot.set_name == "confessional":
+        gaze = "Seated/standing in a tight confessional interview, looking slightly 15 degrees off-camera toward an unseen producer."
+    else:
+        gaze = "Standing outdoors in bright Las Vegas sunlight, talking to an off-camera field producer slightly to the side of the lens."
+
+    ref_prefix = ""
+    if ref_image_count == 1:
+        ref_prefix = "Using <Picture 1> as the exact person and setting, "
+    elif ref_image_count >= 2:
+        ref_prefix = "Using <Picture 1> as the exact person and <Picture 2> as the exact item on the glass counter, "
+
+    voice_clause = (
+        f"speaks in the voice of <Audio 1>, a {shot.voice_description}"
+        if has_ref_audio
+        else f"speaks clearly in a {shot.voice_description}"
+    )
+
     return (
-        f"Candid 2010s cable reality TV footage. {shot.camera}. "
-        f"{shot.action} "
-        f"{shot.speaker_display} speaks clearly on camera in a {shot.voice_description}, saying: "
-        f'"{dialogue_clean}" '
-        f"Natural lip movement matching every word, realistic blinks and subtle hand gestures. "
+        f"{trigger_prefix}{ref_prefix}"
+        f"Candid 2010s cable reality TV broadcast footage, handheld 85mm ENG camera with soft shallow depth-of-field bokeh. "
+        f"{shot.camera}. {gaze} {shot.action} "
+        f"{shot.speaker_display} {voice_clause}, saying: \"{dialogue_clean}\" "
+        f"Natural lip movement matching every word, realistic blinks, authentic casual posture. "
         f"{ambient}"
     )
 
@@ -171,23 +200,57 @@ class EpisodeRenderer:
                 seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
             )
 
-        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE FASTH3 IS WARM IN VRAM ---
+        # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE FASTH3 / REF2VA IS WARM IN VRAM ---
         clip_paths: list[Path] = []
         voices_dir = self.settings.bible_assets_dir / "voices"
+        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or self.settings.video_backend == "comfyui"
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
             clip_paths.append(clip_path)
             if skip_existing and clip_path.is_file() and clip_path.stat().st_size > 10_000:
                 continue
 
-            vprompt = build_video_prompt(shot, script, self.bible)
+            # Map parody cast names to extracted real voice refs if user dropped rick/chumlee/old_man WAVs
+            voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
             optional_voice = voices_dir / f"{shot.speaker}.wav"
-            log.info("[%s] Rendering video+audio %d/%d (%s): %s", script.episode_id, shot.index, len(script.shots), shot.beat, shot.dialogue)
+            if not optional_voice.is_file():
+                optional_voice = voices_dir / f"{voice_alias}.wav"
+            has_voice = use_ref2va and optional_voice.is_file()
+
+            ref_imgs: list[Path] | None = None
+            if use_ref2va:
+                ref_imgs = []
+                lead = role_image_map.get(shot.speaker)
+                if lead and lead.is_file():
+                    ref_imgs.append(lead)
+                if shot.include_item and item_ref.is_file():
+                    ref_imgs.append(item_ref)
+                if not ref_imgs:
+                    ref_imgs = [kf_path]
+
+            vprompt = build_video_prompt(
+                shot,
+                script,
+                self.bible,
+                lora_trigger=self.settings.lora_trigger,
+                has_ref_audio=has_voice,
+                ref_image_count=len(ref_imgs) if ref_imgs else 0,
+            )
+            log.info(
+                "[%s] Rendering video+audio %d/%d (%s, mode=%s): %s",
+                script.episode_id,
+                shot.index,
+                len(script.shots),
+                shot.beat,
+                self.settings.video_mode,
+                shot.dialogue,
+            )
             self.backend.generate_video(
                 vprompt,
                 clip_path,
-                first_frame=kf_path,
-                ref_audio=optional_voice if optional_voice.is_file() and self.settings.video_backend == "comfyui" else None,
+                first_frame=None if use_ref2va else kf_path,
+                ref_images=ref_imgs,
+                ref_audio=optional_voice if has_voice else None,
                 width=w,
                 height=h,
                 frames=shot.frames,
