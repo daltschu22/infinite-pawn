@@ -78,10 +78,15 @@ def build_video_prompt(
     lora_trigger: str = "",
     has_ref_audio: bool = False,
     ref_image_count: int = 0,
+    is_two_shot: bool = False,
 ) -> str:
-    """Build a crisp FastH3 / MiniMax-H3 audio-visual talking prompt for a single 5-second broadcast shot."""
+    """Build a crisp audio-visual talking prompt for a single broadcast reality-TV shot."""
     ambient = {
-        "counter_wide": "Natural indoor Las Vegas pawn shop room tone, faint distant customer murmur, no background music.",
+        "counter_wide": (
+            "Random Las Vegas tourists in casual clothes slowly browse the distant glass display cases softly "
+            "out of focus in the background. Natural busy indoor Las Vegas pawn shop room tone, faint distant "
+            "shopper murmur, no background music."
+        ),
         "confessional": "Clean indoor lapel-mic reality TV interview audio, quiet room acoustics, no background music.",
         "parking_lot": "Outdoor Las Vegas parking lot daytime ambience, faint distant street traffic and breeze, no music.",
     }.get(shot.set_name, "Clean reality TV documentary audio, no music.")
@@ -90,30 +95,50 @@ def build_video_prompt(
     trigger_prefix = f"{lora_trigger}, " if lora_trigger else ""
 
     if shot.set_name == "counter_wide":
-        gaze = "Looking across the glass counter toward the other person off-frame (NOT staring straight into the camera lens)."
+        if is_two_shot:
+            if shot.speaker == "expert":
+                gaze = (
+                    "Inside Gold & Silver Pawn Shop two-shot: the expert on the right inspects the item on the glass "
+                    "counter and speaks to the bald pawn shop owner on the left; ONLY the expert on the right speaks "
+                    "while the pawn shop owner listens silently and nods."
+                )
+            elif shot.speaker == "customer":
+                gaze = (
+                    "Inside Gold & Silver Pawn Shop counter shot: the customer on the right speaks across the glass "
+                    "counter while gesturing toward the item; ONLY the customer speaks."
+                )
+            else:
+                gaze = (
+                    "Inside Gold & Silver Pawn Shop two-shot: the shop staff member on the left behind the glass "
+                    "counter leans in, gestures toward the item on the glass counter, and speaks across to the "
+                    "customer on the right; ONLY the person on the left speaks while the customer on the right "
+                    "listens and reacts silently without speaking."
+                )
+        else:
+            gaze = "Looking across the glass counter toward the person off-frame (NOT staring straight into the camera lens), gesturing naturally toward the item on the glass counter."
     elif shot.set_name == "confessional":
         gaze = "Seated/standing in a tight confessional interview, looking slightly 15 degrees off-camera toward an unseen producer."
     else:
-        gaze = "Standing outdoors in bright Las Vegas sunlight, talking to an off-camera field producer slightly to the side of the lens."
+        gaze = "Standing outdoors in bright Las Vegas sunlight outside the pawn shop parking lot, talking to an off-camera field producer slightly to the side of the lens."
 
     ref_prefix = ""
     if ref_image_count == 1:
-        ref_prefix = "Using <Picture 1> as the exact person and setting, "
+        ref_prefix = "Using <Picture 1> as the exact scene, people, item on the counter, and setting, "
     elif ref_image_count >= 2:
-        ref_prefix = "Using <Picture 1> as the exact person and <Picture 2> as the exact item on the glass counter, "
+        ref_prefix = "Using <Picture 1> as the exact person and setting and <Picture 2> as the exact item on the glass counter, "
 
     voice_clause = (
-        f"speaks in the voice of <Audio 1>, a {shot.voice_description}"
+        f"speaks in the exact voice of <Audio 1>, a {shot.voice_description}"
         if has_ref_audio
         else f"speaks clearly in a {shot.voice_description}"
     )
 
     return (
         f"{trigger_prefix}{ref_prefix}"
-        f"Candid 2010s cable reality TV broadcast footage, handheld 85mm ENG camera with soft shallow depth-of-field bokeh. "
+        f"Candid 2010s History Channel cable reality TV broadcast footage, subtle handheld ENG camera motion. "
         f"{shot.camera}. {gaze} {shot.action} "
         f"{shot.speaker_display} {voice_clause}, saying: \"{dialogue_clean}\" "
-        f"Natural lip movement matching every word, realistic blinks, authentic casual posture. "
+        f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks, natural body gestures. "
         f"{ambient}"
     )
 
@@ -185,10 +210,17 @@ class EpisodeRenderer:
             self.settings.video_backend == "comfyui" and not use_comfy_video
         )
         uses_external_voice = use_ref2va or use_comfy_video
-        skip_keyframe_edit = use_ref2va or use_comfy_video
+        real_plates_dir = self.settings.bible_assets_dir / "real_plates"
+        has_real_plates = (
+            (real_plates_dir / "counter_two_shot.jpg").is_file()
+            and (real_plates_dir / "confessional_backroom.jpg").is_file()
+            and (real_plates_dir / "parking_lot_sign.jpg").is_file()
+        )
+        # Compose real-set multi-ref keyframes whenever real Pawn Stars plates exist (prevents mismatched stills/empty AI malls!)
+        skip_keyframe_edit = (use_ref2va or use_comfy_video) and not has_real_plates
         stills_dir = self.settings.bible_assets_dir / "stills"
         has_all_stills = all((stills_dir / f"{sp}.jpg").is_file() for sp in ("rick", "chumlee", "old_man"))
-        bible_assets = {} if (skip_keyframe_edit and has_all_stills) else self.ensure_show_bible(force=False)
+        bible_assets = {} if ((use_ref2va or use_comfy_video) and (has_all_stills or has_real_plates)) else self.ensure_show_bible(force=False)
         ep_dir = self.settings.episodes_dir / script.episode_id
         refs_dir = ep_dir / "refs"
         kf_dir = ep_dir / "keyframes"
@@ -296,17 +328,142 @@ class EpisodeRenderer:
             role_image_map["expert"] = expert_ref
 
         keyframes: list[Path] = []
+        shot_is_two_shot: dict[int, bool] = {}
         for shot in script.shots:
             kf_path = kf_dir / f"shot_{shot.index:02d}_{shot.beat}.png"
             keyframes.append(kf_path)
-            # In Ref2VA / InfiniteTalk / LTX-2.5 modes we drive directly from clean character + item refs (no pasted cutouts!)
             if skip_keyframe_edit:
                 continue
+
+            # Solo regular-cast confessionals use their authentic verified History-Channel confessional stills directly!
+            if has_real_plates and shot.set_name == "confessional" and shot.speaker in ("brick", "chumbo", "pops"):
+                cast_still = role_image_map.get(shot.speaker)
+                if cast_still and cast_still.is_file():
+                    keyframes[-1] = cast_still
+                    continue
+
             if skip_existing and kf_path.is_file():
+                if has_real_plates and shot.set_name == "counter_wide" and shot.speaker in ("brick", "chumbo", "pops", "expert"):
+                    shot_is_two_shot[shot.index] = True
+                continue
+
+            if has_real_plates:
+                plate_two = real_plates_dir / "counter_two_shot.jpg"
+                plate_cust = (
+                    real_plates_dir / "counter_customer_busy.jpg"
+                    if (real_plates_dir / "counter_customer_busy.jpg").is_file()
+                    else real_plates_dir / "counter_customer_cu.jpg"
+                )
+                plate_conf = real_plates_dir / "confessional_backroom.jpg"
+                plate_lot = real_plates_dir / "parking_lot_sign.jpg"
+
+                person_ref = expert_ref if (shot.speaker == "expert" and expert_ref.is_file()) else customer_ref
+                person_desc = script.expert_visual_prompt if shot.speaker == "expert" else script.customer_visual_prompt
+                crowd_clause = (
+                    "CRITICAL BACKGROUND REALISM: Keep and include 4 to 6 casual Las Vegas tourists and random shoppers "
+                    "in t-shirts and everyday clothes browsing the distant glass display cases and shop floor softly out "
+                    "of focus in the background so the pawn shop looks lively and busy like real Pawn Stars (NEVER an empty closed store)."
+                )
+                tv_look = (
+                    "Keep the EXACT flat 2010s History Channel cable reality TV ENG camcorder lighting, slight broadcast "
+                    "grain, authentic skin texture, and unposed documentary look of image 1. Zero studio glamour lighting, "
+                    "zero text overlays, zero chyrons or price graphics."
+                )
+
+                if shot.set_name == "confessional":
+                    ref_list = [plate_conf, person_ref]
+                    edit_prompt = (
+                        f"Edit the real reality TV confessional interview from image 1: replace the seated person with "
+                        f"the exact person from image 2 ({person_desc}) seated in the exact same position looking 15 degrees "
+                        f"off-camera speaking naturally. Keep the EXACT dark blue-lit metal warehouse shelves out-of-focus "
+                        f"backroom background of image 1. {tv_look}"
+                    )
+                elif shot.set_name == "parking_lot":
+                    ref_list = [plate_lot, person_ref]
+                    prop_note = (
+                        "holding a small folded stack of US dollar bills in their hands, smiling proudly"
+                        if script.deal_closed
+                        else f"holding their {script.item_name} tucked under their arm with a wry expression"
+                    )
+                    if not script.deal_closed and item_ref.is_file():
+                        ref_list.append(item_ref)
+                        prop_note = f"holding the exact {script.item_name} from image 3 with a wry expression"
+                    edit_prompt = (
+                        f"Edit the real daytime Las Vegas parking lot interview from image 1: replace the foreground man "
+                        f"with the exact person from image 2 ({person_desc}) standing outdoors in bright harsh Vegas sunlight "
+                        f"{prop_note}, looking slightly off-camera. Keep the EXACT white stucco building with the red "
+                        f"PAWN SHOP OPEN 24 HRS sign, palm trees, and parked cars of image 1. {tv_look}"
+                    )
+                elif shot.speaker == "customer":
+                    ref_list = [plate_cust, customer_ref, item_ref]
+                    edit_prompt = (
+                        f"Edit the real Gold & Silver Pawn Shop counter shot from image 1: replace the foreground foreground "
+                        f"person(s) at the counter with ONLY the exact customer from image 2 ({script.customer_visual_prompt}) "
+                        f"standing at the glass display counter looking 3/4 across toward the pawn shop staff off-camera, and "
+                        f"place the exact item from image 3 ({script.item_name}) sitting naturally on the glass display "
+                        f"counter right in front of them. {crowd_clause} {tv_look}"
+                    )
+                elif shot.speaker == "brick":
+                    shot_is_two_shot[shot.index] = True
+                    ref_list = [plate_two, customer_ref, item_ref]
+                    edit_prompt = (
+                        f"Edit the real Pawn Stars counter two-shot from image 1: keep the bald man in the black Gold & Silver "
+                        f"polo shirt on the left behind the glass counter IDENTICAL, replace the foreground customer(s) on the "
+                        f"right side of the counter with the exact customer from image 2 ({script.customer_visual_prompt}) "
+                        f"standing across from him, and replace the small items on the glass counter with the exact "
+                        f"{script.item_name} from image 3 sitting upright on the glass counter directly between them. "
+                        f"Action pose: {shot.action} {crowd_clause} {tv_look}"
+                    )
+                elif shot.speaker == "expert" and expert_ref.is_file():
+                    shot_is_two_shot[shot.index] = True
+                    ref_list = [plate_two, expert_ref, item_ref]
+                    edit_prompt = (
+                        f"Edit the real Pawn Stars counter two-shot from image 1: keep the bald man in the black Gold & Silver "
+                        f"polo shirt on the left behind the glass counter IDENTICAL, replace the foreground people on the "
+                        f"right side of the counter with the exact appraisal expert from image 2 ({script.expert_visual_prompt}) "
+                        f"leaning in to inspect the exact {script.item_name} from image 3 sitting upright on the glass counter "
+                        f"directly between them. Action pose: {shot.action} {crowd_clause} {tv_look}"
+                    )
+                else:
+                    # Chumlee (chumbo) or Old Man (pops) behind the real Gold & Silver counter with customer + item!
+                    shot_is_two_shot[shot.index] = True
+                    cast_ref = role_image_map.get(shot.speaker, stills_dir / "chumlee.jpg")
+                    cast_desc = (
+                        "the heavyset man with long dark hair and beard wearing a black Gold & Silver pawn shirt"
+                        if shot.speaker == "chumbo"
+                        else "the grumpy silver-haired older man in a dark shirt and black vest"
+                    )
+                    ref_list = [plate_two, cast_ref, customer_ref, item_ref]
+                    edit_prompt = (
+                        f"Edit the real Pawn Stars counter two-shot from image 1: replace the bald man on the left behind the "
+                        f"glass counter with {cast_desc} from image 2 standing behind the glass counter, replace the foreground "
+                        f"customer(s) on the right with the exact customer from image 3 ({script.customer_visual_prompt}), and "
+                        f"replace the small items on the glass counter with the exact {script.item_name} from image 4 sitting "
+                        f"upright on the glass counter directly between them. Action pose: {shot.action} "
+                        f"{crowd_clause} {tv_look}"
+                    )
+
+                log.info(
+                    "[%s] Composing real-set keyframe %d/%d (%s, speaker=%s) with %d refs",
+                    script.episode_id,
+                    shot.index,
+                    len(script.shots),
+                    shot.beat,
+                    shot.speaker,
+                    len(ref_list),
+                )
+                self.backend.edit_image(
+                    ref_list,
+                    edit_prompt,
+                    kf_path,
+                    width=w,
+                    height=h,
+                    seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
+                )
                 continue
 
             set_img = bible_assets.get(f"set:{shot.set_name}", bible_assets["set:counter_wide"])
-            ref_list: list[Path] = [set_img]
+            ref_list = [set_img]
             for role_key in shot.cast_refs:
                 if role_key in role_image_map:
                     ref_list.append(role_image_map[role_key])
@@ -349,7 +506,9 @@ class EpisodeRenderer:
             has_voice = uses_external_voice and spoken_wav is not None and spoken_wav.is_file()
 
             ref_imgs: list[Path] | None = None
-            if skip_keyframe_edit:
+            if has_real_plates and kf_path.is_file():
+                ref_imgs = [kf_path]
+            elif skip_keyframe_edit:
                 ref_imgs = []
                 # Prefer set-specific real cast still (e.g. rick_counter_wide.jpg vs rick_confessional.jpg) when available
                 sp_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
@@ -369,6 +528,7 @@ class EpisodeRenderer:
                 lora_trigger=self.settings.lora_trigger if use_ref2va else "",
                 has_ref_audio=has_voice and use_ref2va,
                 ref_image_count=len(ref_imgs) if (ref_imgs and use_ref2va) else 0,
+                is_two_shot=shot_is_two_shot.get(shot.index, False),
             )
             frames = shot_frame_counts.get(shot.index, shot.frames)
             log.info(
