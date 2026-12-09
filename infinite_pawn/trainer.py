@@ -84,6 +84,8 @@ def sync_and_train_lora(
         f"set -a; source {shlex.quote(settings.spark_studio_env)}; set +a\n"
         f"cd {shlex.quote(settings.spark_studio_app)}\n"
         "bash spark/comfy.sh stop >/dev/null 2>&1 || true\n"
+        "mkdir -p \"$HOME/infinite-pawn-tools/triton_cache\"\n"
+        "export TRITON_CACHE_DIR=\"$HOME/infinite-pawn-tools/triton_cache\"\n"
         f"{shlex.quote(settings.spark_studio_python)} spark/train_lora.py "
         f"--home {shlex.quote(studio_home)} "
         f"--dataset {shlex.quote(remote_dataset_dir)} "

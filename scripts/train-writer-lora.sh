@@ -165,6 +165,9 @@ print(f"==> Saved Pawn Stars Writer LoRA adapter to: {adapter_dir}")
 __TRAIN_PY__
 
 echo "==> Starting full bf16 LoRA fine-tuning of ${BASE_MODEL} (rank=${RANK}, epochs=${EPOCHS}, lr=${LR})..."
+mkdir -p "\$WORK/triton_cache" "\$WORK/inductor_cache"
+TRITON_CACHE_DIR="\$WORK/triton_cache" \
+TORCHINDUCTOR_CACHE_DIR="\$WORK/inductor_cache" \
 "\$VENV/bin/python" "\$WORK/train_writer.py" \
   "${TRAIN_DATA_ARG}" \
   "${BASE_MODEL}" \
