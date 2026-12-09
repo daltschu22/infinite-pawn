@@ -117,7 +117,7 @@ ds = Dataset.from_list(rows).map(_fmt, remove_columns=list(rows[0].keys()))
 
 model = AutoModelForCausalLM.from_pretrained(
     base_model,
-    torch_dtype=torch.bfloat16,
+    dtype=torch.bfloat16,
     device_map="auto",
     trust_remote_code=True,
 )
@@ -139,7 +139,7 @@ cfg = SFTConfig(
     gradient_accumulation_steps=8,
     learning_rate=lr,
     lr_scheduler_type="cosine",
-    warmup_ratio=0.05,
+    warmup_steps=6,
     bf16=True,
     gradient_checkpointing=True,
     logging_steps=10,
