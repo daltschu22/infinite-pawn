@@ -177,6 +177,8 @@ class LiveBroadcastChannel:
         self._has_emitted_any: bool = False
         self._segmenting: set[str] = set()
         self._seg_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._ticker_thread: threading.Thread | None = None
 
     def _schedule_presegment(self, ep: EpisodeRecord, mp4: Path) -> None:
         hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
@@ -198,25 +200,33 @@ class LiveBroadcastChannel:
 
         threading.Thread(target=_worker, name=f"hls-seg-{ep.episode_id}", daemon=True).start()
 
-    def start_warmup(self) -> None:
-        """Pre-segment all ready episodes on a background thread so live requests never wait on FFmpeg."""
-        def _warm() -> None:
-            for ep, mp4 in self._playable_episodes():
-                hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
-                if get_cached_hls_segments(mp4, hls_dir) is None:
-                    with self._seg_lock:
-                        if ep.episode_id in self._segmenting:
-                            continue
-                        self._segmenting.add(ep.episode_id)
-                    try:
-                        ensure_hls_segments(mp4, hls_dir)
-                    except Exception:
-                        log.exception("Warmup HLS pre-segmentation failed for %s", ep.episode_id)
-                    finally:
-                        with self._seg_lock:
-                            self._segmenting.discard(ep.episode_id)
+    def start(self) -> None:
+        """Start the always-on 24/7 background broadcast ticker (runs continuously regardless of viewers)."""
+        if self._ticker_thread is not None and self._ticker_thread.is_alive():
+            return
+        self._stop_event.clear()
 
-        threading.Thread(target=_warm, name="hls-warmup", daemon=True).start()
+        def _loop() -> None:
+            log.info("Live 24/7 HLS broadcaster thread started")
+            while not self._stop_event.is_set():
+                try:
+                    # Pre-segment any newly synced episodes off-lock before ticking the timeline
+                    for ep, mp4 in self._playable_episodes():
+                        hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
+                        if get_cached_hls_segments(mp4, hls_dir) is None:
+                            self._schedule_presegment(ep, mp4)
+                    with self._lock:
+                        self._advance_locked(time.time())
+                except Exception:
+                    log.exception("Broadcaster tick failed")
+                self._stop_event.wait(1.0)
+
+        self._ticker_thread = threading.Thread(target=_loop, name="live-broadcaster", daemon=True)
+        self._ticker_thread.start()
+
+    def stop(self) -> None:
+        """Signal the background broadcast ticker thread to stop."""
+        self._stop_event.set()
 
     def _resolve_video(self, ep: EpisodeRecord) -> Path | None:
         if ep.video_path and Path(ep.video_path).is_file():
@@ -311,8 +321,9 @@ class LiveBroadcastChannel:
 
     def _advance_locked(self, now: float) -> list[LiveSegment]:
         """Advance rolling live broadcast window to `now` and return active playlist segments."""
-        # If empty, seed ~20s in the past so the very first viewer gets a full playable live window immediately
-        if not self._timeline:
+        # If empty or severely stale (e.g. host suspend/resume), re-seed ~20s in the past
+        if not self._timeline or self._timeline[-1].end_at < now - 120.0:
+            self._timeline.clear()
             if not self._queue_next_episode(now - 20.0):
                 return []
 

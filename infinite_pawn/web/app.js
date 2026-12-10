@@ -217,6 +217,7 @@ document.addEventListener("visibilitychange", () => {
 
 function boot() {
   syncAudioUI();
+  attachLiveStream("/live/stream.m3u8");
   refreshLive();
   setInterval(refreshLive, 6000);
 }
