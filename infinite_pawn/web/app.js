@@ -17,6 +17,20 @@ let hls = null;
 let streamAttached = false;
 let userToggledMute = false;
 let removeUnlockListeners = null;
+let controlsTimer;
+
+function showControls(event) {
+  clearTimeout(controlsTimer);
+  playerShell.classList.remove("controls-idle");
+  if (event?.type === "keydown" || (event?.type === "focusin" && event.target.matches(":focus-visible"))) {
+    return;
+  }
+  controlsTimer = setTimeout(() => playerShell.classList.add("controls-idle"), 3000);
+}
+
+for (const type of ["pointerenter", "pointermove", "pointerdown", "pointerup", "pointercancel", "keydown", "focusin", "focusout"]) {
+  playerShell.addEventListener(type, showControls);
+}
 
 function clearAutoplayUnlock() {
   if (removeUnlockListeners) {
@@ -80,7 +94,6 @@ function setLiveBadge(text, on) {
 function syncAudioUI() {
   const muted = player.muted || player.volume === 0;
   muteIcon.textContent = muted ? "volume_off" : (player.volume < 0.5 ? "volume_down" : "volume_up");
-  playerShell.classList.toggle("is-muted", muted);
   volSlider.value = muted ? "0" : String(player.volume);
 }
 
@@ -205,6 +218,7 @@ fsBtn.addEventListener("click", () => {
 
 document.addEventListener("fullscreenchange", () => {
   fsIcon.textContent = document.fullscreenElement ? "fullscreen_exit" : "fullscreen";
+  if (!fsBtn.matches(":focus-visible")) showControls();
 });
 
 player.addEventListener("volumechange", syncAudioUI);
@@ -226,6 +240,7 @@ player.addEventListener("error", () => {
 });
 
 function boot() {
+  showControls();
   syncAudioUI();
   attachLiveStream("/live/stream.m3u8");
   refreshLive();

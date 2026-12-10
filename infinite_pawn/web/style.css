@@ -185,14 +185,18 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  opacity: 0;
   transition: opacity 180ms ease;
 }
 
-.player-shell:hover .tv-bar,
-.player-shell:focus-within .tv-bar,
-.player-shell.is-muted .tv-bar {
-  opacity: 1;
+.player-shell.controls-idle .tv-bar:not(:active) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-bar {
+    transition: none;
+  }
 }
 
 .tv-live-pill {
