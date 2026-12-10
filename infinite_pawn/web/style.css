@@ -102,15 +102,17 @@ html, body {
 }
 
 .brand-name {
-  font-size: 16px;
+  margin: 0;
+  font-size: clamp(19px, 3.2vw, 28px);
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.035em;
   color: var(--md-on-surface);
   line-height: 1.15;
 }
 
-.brand-tld {
+.brand-dots {
   color: var(--md-primary);
+  letter-spacing: 0.025em;
 }
 
 .brand-sub {
