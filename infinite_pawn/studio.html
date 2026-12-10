@@ -402,7 +402,7 @@
   <main>
     <section class="grid-4">
       <div class="card">
-        <div class="card-label"><span>Catalog & Queue</span></div>
+        <div class="card-label"><span>Production queue</span></div>
         <div id="kpi-counts" class="kpi-value">—</div>
         <div id="kpi-counts-sub" class="kpi-sub">Loading local SQLite…</div>
       </div>
@@ -440,7 +440,7 @@
         <input class="search-input" id="batch-count" type="number" min="1" max="500" value="1" required>
         <button class="btn primary" id="queue-batch" type="submit">Queue batch</button>
       </form>
-      <p class="kpi-sub">Each batch writes its scripts together and renders after the current producer is free.</p>
+      <p class="kpi-sub">Spark writes each batch’s scripts first, then switches to video and renders one episode at a time.</p>
       <div id="batch-feedback" role="status"></div>
       <div id="batch-list"></div>
     </section>
@@ -473,6 +473,7 @@
       <div class="section-head">
         <div class="tabs">
           <button class="tab-btn active" data-tab="ready">Watch episodes (<span id="tab-ready-n">0</span>)</button>
+          <button class="tab-btn" data-tab="to_write" hidden>Script queue (<span id="tab-writing-n">0</span>)</button>
           <button class="tab-btn" data-tab="scripted">Waiting to render (<span id="tab-scripted-n">0</span>)</button>
           <button class="tab-btn" data-tab="rendering">Rendering (<span id="tab-rendering-n">0</span>)</button>
           <button class="tab-btn" data-tab="failed">Failed (<span id="tab-failed-n">0</span>)</button>
@@ -506,6 +507,7 @@
     let catalogPage = 0;
     let catalogRequest = 0;
     let pendingBatch = null;
+    let scriptQueue = [];
     const pageSize = 30;
 
     const localDate = new Intl.DateTimeFormat(undefined, {
@@ -560,14 +562,21 @@
           const external = cli ? `<div class="batch-row">Command-line batch · ${cli.target ? cli.target + " episodes requested" : "continuous production"}</div>` : "";
           document.getElementById("batch-list").innerHTML = external + d.batches.map(b => `
             <div class="batch-row"><strong>${b.requested} episode${b.requested === 1 ? "" : "s"} requested</strong>
-              · ${esc(b.status)} · ${b.requested - b.written} still to write · ${b.written} scripted · ${b.finished}/${b.requested} finished
+              · ${esc(b.status)} · ${b.unwritten} to write · ${b.waiting_to_render} waiting to render · ${b.rendering} rendering · ${b.finished} finished${b.failed ? ` · ${b.failed} failed` : ""}
               ${b.status === "failed" ? `<button class="btn" data-retry="${esc(b.id)}">Retry unfinished work</button>
               <div class="err-text">${esc(b.error)}</div>` : ""}
             </div>`).join("");
         }
         const c = d.counts;
-        document.getElementById("kpi-counts").textContent = `${c.ready} ready to watch`;
-        document.getElementById("kpi-counts-sub").textContent = `${c.scripted} written script${c.scripted === 1 ? "" : "s"} waiting to render · ${c.rendering} rendering · ${c.failed} failed`;
+        document.getElementById("kpi-counts").textContent = `${c.in_production} in production`;
+        document.getElementById("kpi-counts-sub").textContent =
+          (c.to_write == null ? "" : `${c.to_write} queued for writing · `) +
+          `${c.scripted} waiting to render · ${c.rendering} rendering`;
+        document.querySelector('[data-tab="to_write"]').hidden = c.to_write == null;
+        document.getElementById("tab-writing-n").textContent = c.to_write ?? 0;
+        scriptQueue = (d.batches || []).filter(b => ["running", "queued"].includes(b.status) && b.unwritten > 0)
+          .reverse().sort((a, b) => Number(b.status === "running") - Number(a.status === "running"));
+        if (currentTab === "to_write") renderScriptQueue();
         document.getElementById("tab-ready-n").textContent = c.ready;
         document.getElementById("tab-scripted-n").textContent = c.scripted;
         document.getElementById("tab-rendering-n").textContent = c.rendering;
@@ -614,7 +623,7 @@
           const batch = d.batches?.find(b => b.status === "running");
           const phase = sm.working ? "Preparing scriptwriter on Spark" : "Writing scripts on Spark";
           document.getElementById("active-summary").textContent = batch
-            ? `${phase} · ${batch.written} of ${batch.requested} scripts saved · ${batch.requested - batch.written} still to write`
+            ? `${phase} · ${batch.written} of ${batch.requested} scripts saved · ${batch.unwritten} still to write`
             : `${phase} · ${c.scripted} waiting to render`;
           document.getElementById("active-dialogue").textContent = act.dialogue || act.last_event || "";
           bar.style.width = batch ? `${100 * batch.written / batch.requested}%` : "0%";
@@ -662,6 +671,13 @@
 
     async function refreshEpisodes() {
       const request = ++catalogRequest;
+      const writing = currentTab === "to_write";
+      document.getElementById("ep-search").hidden = writing;
+      if (writing) {
+        document.getElementById("catalog-pager").hidden = true;
+        renderScriptQueue();
+        return;
+      }
       const params = new URLSearchParams({
         status: currentTab, offset: catalogPage * pageSize, limit: pageSize,
         search: document.getElementById("ep-search").value.trim(),
@@ -679,6 +695,19 @@
       } catch {
         if (request === catalogRequest) document.getElementById("episodes-container").textContent = "Catalog unavailable · retrying";
       }
+    }
+
+    function renderScriptQueue() {
+      const box = document.getElementById("episodes-container");
+      if (!scriptQueue.length) {
+        box.textContent = "No scripts queued for writing.";
+        return;
+      }
+      box.innerHTML = `<div style="overflow:auto"><table><thead><tr>
+        <th>Batch requested</th><th>Episodes requested</th><th>Scripts saved</th><th>Still to write</th><th>Batch status</th>
+        </tr></thead><tbody>${scriptQueue.map(b => `<tr>
+        <td>${esc(timestamp(b.created_at.replace(" ", "T") + "Z"))}</td><td>${b.requested}</td><td>${b.written}</td>
+        <td><strong>${b.unwritten}</strong></td><td>${esc(b.status)}</td></tr>`).join("")}</tbody></table></div>`;
     }
 
     function renderEpisodes(filtered) {

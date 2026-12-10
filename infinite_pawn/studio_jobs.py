@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 from typing import Any
 
+from .db import episode_status_counts
 from .producer import EndlessProducer
 
 
@@ -89,16 +90,24 @@ class StudioQueue:
                 "UPDATE studio_batches SET status = 'queued', error = '' WHERE id = ? AND status = 'failed'", (batch_id,)
             ).rowcount == 1
 
-    def recent(self) -> list[dict]:
+    def overview(self) -> tuple[dict[str, int], list[dict]]:
         with self.connect() as conn:
+            # A script can be saved mid-refresh. Count both stages in the same snapshot.
+            conn.execute("BEGIN")
+            counts = episode_status_counts(conn)
             rows = conn.execute("""
-                SELECT b.*, count(e.episode_id) AS written, count(CASE WHEN e.status = 'ready' THEN 1 END) AS finished
+                SELECT b.*, count(e.episode_id) AS written,
+                       b.requested - count(e.episode_id) AS unwritten,
+                       count(CASE WHEN e.status = 'scripted' THEN 1 END) AS waiting_to_render,
+                       count(CASE WHEN e.status = 'rendering' THEN 1 END) AS rendering,
+                       count(CASE WHEN e.status = 'failed' THEN 1 END) AS failed,
+                       count(CASE WHEN e.status = 'ready' THEN 1 END) AS finished
                 FROM studio_batches b LEFT JOIN studio_batch_episodes m ON m.batch_id = b.id
                 LEFT JOIN episodes e ON e.episode_id = m.episode_id
                 WHERE b.status != 'complete' OR b.id IN (SELECT id FROM studio_batches ORDER BY rowid DESC LIMIT 10)
                 GROUP BY b.id ORDER BY b.rowid DESC
             """)
-            return [dict(row) for row in rows]
+            return counts, [dict(row) for row in rows]
 
     def pending(self) -> sqlite3.Row | None:
         with self.connect() as conn:

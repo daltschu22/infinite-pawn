@@ -263,9 +263,8 @@ def create_studio_app(
 
     @app.get("/api/studio/overview")
     def api_studio_overview() -> dict[str, Any]:
-        counts = store.count_by_status()
+        counts, batches = jobs.overview() if jobs is not None else (store.count_by_status(), None)
         procs = producer_processes()
-        batches = jobs.recent() if jobs is not None else None
         if not batches or not any(b["status"] == "running" for b in batches):
             procs = [p for p in procs if p["command"] != "studio-work"]
         log_path = cfg.data_dir / "batch.log"
@@ -305,9 +304,8 @@ def create_studio_app(
         avg_sec = (sum(recent_totals) / len(recent_totals)) if recent_totals else 0.0
         # Use latest warm-ComfyUI timing when available for realistic ETA
         eta_per_ep_sec = latest_sec if latest_sec > 0 else 2040.0
-        queued_total = int(counts.get("scripted", 0)) + int(counts.get("rendering", 0))
-        if batches:
-            queued_total += sum(b["requested"] - b["written"] for b in batches if b["status"] in ("queued", "running"))
+        to_write = sum(b["unwritten"] for b in (batches or []) if b["status"] in ("queued", "running"))
+        queued_total = to_write + counts.get("scripted", 0) + counts.get("rendering", 0)
 
         return {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -321,6 +319,8 @@ def create_studio_app(
             },
             "spark": spark,
             "counts": {
+                "to_write": to_write if batches is not None else None,
+                "in_production": queued_total,
                 "ready": int(counts.get("ready", 0)),
                 "scripted": int(counts.get("scripted", 0)),
                 "rendering": int(counts.get("rendering", 0)),

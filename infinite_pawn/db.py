@@ -15,6 +15,10 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def episode_status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return dict(conn.execute("SELECT status, COUNT(*) FROM episodes GROUP BY status"))
+
+
 class Store:
     def __init__(self, db_path: Path, *, read_only: bool = False):
         self.db_path = db_path
@@ -329,8 +333,7 @@ class Store:
 
     def count_by_status(self) -> dict[str, int]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT status, COUNT(*) AS cnt FROM episodes GROUP BY status").fetchall()
-        return {str(r["status"]): int(r["cnt"]) for r in rows}
+            return episode_status_counts(conn)
 
     def shop_ledger(self) -> dict[str, Any]:
         """Aggregate cash spent, deals made vs walked, and cursed inventory currently in the shop."""
