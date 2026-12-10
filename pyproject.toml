@@ -29,4 +29,4 @@ infinite-pawn = "infinite_pawn.cli:main"
 include = ["infinite_pawn*"]
 
 [tool.setuptools.package-data]
-infinite_pawn = ["bible/*.yaml", "web/*"]
+infinite_pawn = ["bible/*.yaml", "web/*", "web/vendor/*"]

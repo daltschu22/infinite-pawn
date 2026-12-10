@@ -101,7 +101,13 @@ async function refreshLive() {
   }
 }
 
-window.addEventListener("DOMContentLoaded", () => {
+function boot() {
   refreshLive();
   setInterval(refreshLive, 6000);
-});
+}
+
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", boot, { once: true });
+} else {
+  boot();
+}

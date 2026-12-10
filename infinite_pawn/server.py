@@ -65,7 +65,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         html_path = cfg.web_dir / "index.html"
         if not html_path.is_file():
             return HTMLResponse("<h1>Infinite Pawn</h1><p>Web UI missing.</p>")
-        return HTMLResponse(html_path.read_text(encoding="utf-8"))
+        return HTMLResponse(
+            html_path.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
