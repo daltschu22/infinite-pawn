@@ -9,6 +9,8 @@ import logging
 from pathlib import Path
 import re
 import shutil
+from statistics import median
+import subprocess
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -137,6 +139,45 @@ def _read_timings(path: Path) -> list[dict[str, Any]]:
     except OSError:
         return []
     return list(reversed(rows))
+
+
+def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]]) -> dict[str, Any]:
+    # The renderer creates this workspace when it starts, after script writing.
+    # Its birth time survives worker restarts and later writes to the directory.
+    started = None
+    if ep_dir.is_dir():
+        try:
+            birth = subprocess.run(["stat", "-L", "-c", "%W", "--", str(ep_dir)],
+                                   capture_output=True, text=True, check=True)
+            started = int(birth.stdout) or None
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+
+    saved = []
+    for clip in (ep_dir / "clips").glob("shot_*.mp4"):
+        try:
+            saved.append(clip.stat().st_mtime)
+        except FileNotFoundError:
+            continue
+    saved.sort()
+    finish = None
+    recent = [row for row in timings[:5] if row.get("shots", 0) > 0 and row.get("render_sec", 0) > 0]
+    compose_times = [row["compose_sec"] for row in recent if row.get("compose_sec", 0) > 0]
+    compose = median(compose_times) if compose_times else 0
+    if shot_total and saved:
+        remaining = max(0, shot_total - len(saved))
+        # Consecutive saves measure warm shot time without charging setup to every shot.
+        intervals = [b - a for a, b in zip(saved, saved[1:]) if b > a]
+        if not remaining:
+            if compose:
+                finish = saved[-1] + compose
+        elif intervals:
+            finish = saved[-1] + remaining * median(intervals[-5:]) + compose
+        elif recent:
+            finish = saved[-1] + remaining * recent[0]["render_sec"] / recent[0]["shots"] + compose
+    elif shot_total and started and recent:
+        finish = started + shot_total * recent[0]["render_sec"] / recent[0]["shots"] + compose
+    return {"clips_done": len(saved), "started_at": started, "estimated_finish_at": finish}
 
 
 class BatchRequest(BaseModel):
@@ -277,12 +318,12 @@ def create_studio_app(
         log_lines = _read_log_tail(log_path, max_lines=60)
         activity = _parse_active_activity(log_lines, running=bool(procs))
 
+        timings = _read_timings(cfg.data_dir / "render_timings.jsonl")
         rendering_eps = store.list_episodes(status="rendering", limit=3)
         active_ep = None
         if rendering_eps:
-            rec = rendering_eps[0]
+            rec = next((ep for ep in rendering_eps if ep.episode_id == activity["episode_id"]), rendering_eps[0])
             ep_dir = cfg.episodes_dir / rec.episode_id
-            clips_done = len(list((ep_dir / "clips").glob("shot_*.mp4"))) if (ep_dir / "clips").is_dir() else 0
             kfs_done = len(list((ep_dir / "keyframes").glob("shot_*.png"))) if (ep_dir / "keyframes").is_dir() else 0
             script_shots = 0
             try:
@@ -295,8 +336,8 @@ def create_studio_app(
                 "item_name": rec.item_name,
                 "asking_price": rec.asking_price,
                 "shots_total": script_shots,
-                "clips_done": clips_done,
                 "keyframes_done": kfs_done,
+                **_episode_clock(ep_dir, script_shots, timings),
             }
 
         try:
@@ -304,7 +345,6 @@ def create_studio_app(
         except Exception as exc:
             spark = {"configured": True, "mode": "unreachable", "error": str(exc)}
 
-        timings = _read_timings(cfg.data_dir / "render_timings.jsonl")
         recent_totals = [float(t["total_sec"]) for t in timings[:5] if t.get("total_sec")]
         latest_sec = recent_totals[0] if recent_totals else 0.0
         avg_sec = (sum(recent_totals) / len(recent_totals)) if recent_totals else 0.0

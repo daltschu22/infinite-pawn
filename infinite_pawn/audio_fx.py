@@ -80,6 +80,7 @@ def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
         "blues_bumper": out_dir / "blues_bumper.wav",
+        "blues_turnaround": out_dir / "blues_turnaround.wav",
         "blues_short": out_dir / "blues_short.wav",
         "cash_register": out_dir / "cash_register.wav",
     }
@@ -107,6 +108,19 @@ def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
         for beat_t in (0.0, 0.6, 1.2):
             _mix_into(buf, _kick_hit(), beat_t, 0.7)
         _write_stereo_wav(files["blues_bumper"], buf, target_peak=0.68)
+
+    if not files["blues_turnaround"].is_file():
+        # A descending double-stop guitar turnaround for installations using synthesized music.
+        buf = [0.0] * int(SAMPLE_RATE * 2.6)
+        for idx, (start, pitch, length) in enumerate([
+            (0.0, 196.0, 0.42), (0.0, 246.94, 0.42), (0.46, 164.81, 0.28),
+            (0.77, 146.83, 0.44), (1.22, 123.47, 0.32),
+            (1.56, 82.41, 0.96), (1.56, 123.47, 0.96),
+        ]):
+            _mix_into(buf, _karplus_strong(pitch, length, seed=80 + idx), start, 0.70)
+        for start in (0.0, 0.77, 1.56):
+            _mix_into(buf, _kick_hit(), start, 0.65)
+        _write_stereo_wav(files["blues_turnaround"], buf, target_peak=0.68)
 
     if not files["blues_short"].is_file():
         # Snappy 0.65s blues twang sting between cuts
