@@ -75,6 +75,45 @@ def _write_stereo_wav(path: Path, mono: list[float], target_peak: float = 0.72) 
     return path
 
 
+# Kick, snare and floor-tom hits in seconds. Each missing band recording has its own drum pickup.
+_OPENING_PATTERNS = {
+    "bumper_rock": ((0.0, 0.72, 1.44), (0.36, 1.08), (1.44,)),
+    "blues_bumper_music3": ((0.0, 0.90, 1.50), (0.60, 1.20), (0.30, 1.50)),
+    "bumper_backbeat": ((0.0, 0.50, 1.00), (0.25, 0.75, 1.25), (1.50, 1.75)),
+    "bumper_organ": ((0.0, 1.05), (0.70, 1.40), (0.35, 1.05, 1.75)),
+}
+
+
+def opening_tracks(directory: Path) -> dict[str, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    tracks = {}
+    for cue, (kicks, snares, toms) in _OPENING_PATTERNS.items():
+        recording = directory / f"{cue}.wav"
+        if recording.is_file():
+            tracks[cue] = recording
+            continue
+        name = f"{cue}_drums"
+        track = directory / f"{name}.wav"
+        tracks[name] = track
+        if track.is_file():
+            continue
+        buf = [0.0] * int(SAMPLE_RATE * 2.6)
+        rng = random.Random(71)
+        kick = _kick_hit(0.30)
+        snare = [rng.uniform(-1, 1) * math.exp(-i / (SAMPLE_RATE * 0.05))
+                 for i in range(int(SAMPLE_RATE * 0.24))]
+        tom = [math.sin(2 * math.pi * 72 * i / SAMPLE_RATE) * math.exp(-i / (SAMPLE_RATE * 0.18))
+               for i in range(int(SAMPLE_RATE * 0.8))]
+        for start in kicks:
+            _mix_into(buf, kick, start, 0.85)
+        for start in snares:
+            _mix_into(buf, snare, start, 0.5)
+        for start in toms:
+            _mix_into(buf, tom, start, 0.8)
+        _write_stereo_wav(track, buf, target_peak=0.68)
+    return tracks
+
+
 def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
     """Generate and cache all reality-TV transition stings in out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -107,22 +146,6 @@ def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
         for beat_t in (0.0, 0.6, 1.2):
             _mix_into(buf, _kick_hit(), beat_t, 0.7)
         _write_stereo_wav(files["blues_bumper"], buf, target_peak=0.68)
-
-    # A dry kick, snare and floor-tom pickup for installations without the recorded themes.
-    files["drum_pickup"] = out_dir / "drum_pickup.wav"
-    if not files["drum_pickup"].is_file():
-        buf = [0.0] * int(SAMPLE_RATE * 2.6)
-        rng = random.Random(71)
-        for start in (0.0, 0.72, 1.44):
-            _mix_into(buf, _kick_hit(0.30), start, 0.85)
-        snare = [rng.uniform(-1, 1) * math.exp(-i / (SAMPLE_RATE * 0.05))
-                 for i in range(int(SAMPLE_RATE * 0.24))]
-        for start in (0.36, 1.08):
-            _mix_into(buf, snare, start, 0.5)
-        tom = [math.sin(2 * math.pi * 72 * i / SAMPLE_RATE) * math.exp(-i / (SAMPLE_RATE * 0.18))
-               for i in range(int(SAMPLE_RATE * 0.8))]
-        _mix_into(buf, tom, 1.44, 0.8)
-        _write_stereo_wav(files["drum_pickup"], buf, target_peak=0.68)
 
     if not files["blues_short"].is_file():
         # Snappy 0.65s blues twang sting between cuts

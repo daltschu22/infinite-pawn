@@ -12,7 +12,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .audio_fx import ensure_audio_fx
+from .audio_fx import ensure_audio_fx, opening_tracks
 from .config import Settings
 from .db import Store
 from .models import EpisodeScript, ShotSpec
@@ -437,7 +437,6 @@ def render_history_fact_card(
     return output_path
 
 
-OPENING_CUES = ("bumper_rock", "blues_bumper_music3", "bumper_backbeat", "bumper_organ")
 BUMPER_DURATION = 2.6
 
 
@@ -742,11 +741,8 @@ class EpisodeCompositor:
     def mix_episode_music(self, script: EpisodeScript, comp_dir: Path, output: Path) -> tuple[float, float]:
         """Score a dry assembly, including older assemblies that already contain an opening sting."""
         directory = self.settings.audio_fx_dir
-        openings = tuple(cue for cue in OPENING_CUES if (directory / f"{cue}.wav").is_file())
-        if not openings:
-            ensure_audio_fx(directory)
-            openings = ("drum_pickup",)
-        opening = self.store.opening_cue(script.episode_id, openings)
+        openings = opening_tracks(directory)
+        opening = self.store.opening_cue(script.episode_id, tuple(openings))
         pool = tuple(sorted(p.stem for p in directory.glob("bed_*.wav") if p.is_file()))
         beds = self.store.background_cues(script.episode_id, pool)
         log.info("[%s] Opening: %s; background: %s", script.episode_id, opening, " → ".join(beds) or "none")
@@ -757,7 +753,7 @@ class EpisodeCompositor:
         body = total - intro
         if body <= 0:
             raise ValueError(f"Missing episode body in {dry}")
-        args = ["ffmpeg", "-v", "error", "-xerror", "-y", "-i", str(dry), "-i", str(directory / f"{opening}.wav")]
+        args = ["ffmpeg", "-v", "error", "-xerror", "-y", "-i", str(dry), "-i", str(openings[opening])]
         fmt = "aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
         filters = [
             f"[1:a]atrim=duration={intro},loudnorm=I=-16:TP=-1.5:LRA=9,{fmt},apad,atrim=duration={intro},"
