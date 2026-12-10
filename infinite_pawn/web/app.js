@@ -16,6 +16,14 @@ const fsIcon = document.getElementById("fs-icon");
 let hls = null;
 let streamAttached = false;
 let userToggledMute = false;
+let removeUnlockListeners = null;
+
+function clearAutoplayUnlock() {
+  if (removeUnlockListeners) {
+    removeUnlockListeners();
+    removeUnlockListeners = null;
+  }
+}
 
 function startPlaybackWithSound() {
   if (!userToggledMute) {
@@ -30,7 +38,13 @@ function startPlaybackWithSound() {
       player.muted = true;
       syncAudioUI();
       player.play().catch(() => {});
-      const unlock = () => {
+      clearAutoplayUnlock();
+      const unlock = (ev) => {
+        clearAutoplayUnlock();
+        // Let the mute button / volume slider handle its own click without double-toggling!
+        if (ev && ev.target && (muteBtn.contains(ev.target) || volSlider.contains(ev.target))) {
+          return;
+        }
         if (!userToggledMute) {
           player.muted = false;
           if (player.volume === 0) player.volume = 1.0;
@@ -38,8 +52,12 @@ function startPlaybackWithSound() {
         }
         player.play().catch(() => {});
       };
-      document.addEventListener("pointerdown", unlock, { once: true });
-      document.addEventListener("keydown", unlock, { once: true });
+      document.addEventListener("pointerdown", unlock);
+      document.addEventListener("keydown", unlock);
+      removeUnlockListeners = () => {
+        document.removeEventListener("pointerdown", unlock);
+        document.removeEventListener("keydown", unlock);
+      };
     });
   }
 }
@@ -151,6 +169,7 @@ async function refreshLive() {
 }
 
 muteBtn.addEventListener("click", () => {
+  clearAutoplayUnlock();
   userToggledMute = true;
   if (player.muted || player.volume === 0) {
     player.muted = false;
@@ -163,6 +182,7 @@ muteBtn.addEventListener("click", () => {
 });
 
 volSlider.addEventListener("input", () => {
+  clearAutoplayUnlock();
   userToggledMute = true;
   const v = Number(volSlider.value);
   player.volume = v;

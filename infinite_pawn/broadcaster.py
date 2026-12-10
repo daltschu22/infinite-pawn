@@ -48,9 +48,12 @@ class LiveSegment:
     discontinuity: bool = False
 
 
-def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) -> list[tuple[Path, float]]:
-    """Pre-segment one broadcast MP4 into uniform 4s MPEG-TS HLS segments (cached on disk)."""
-    stat = mp4_path.stat()
+def get_cached_hls_segments(mp4_path: Path, hls_dir: Path) -> list[tuple[Path, float]] | None:
+    """Return cached HLS segments if manifest matches mp4 mtime/size and all .ts files exist."""
+    try:
+        stat = mp4_path.stat()
+    except OSError:
+        return None
     manifest_path = hls_dir / "manifest.json"
     if manifest_path.is_file():
         try:
@@ -61,6 +64,15 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
                     return segs
         except (OSError, ValueError, KeyError):
             pass
+    return None
+
+
+def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) -> list[tuple[Path, float]]:
+    """Pre-segment one broadcast MP4 into uniform 4s MPEG-TS HLS segments (cached on disk)."""
+    cached = get_cached_hls_segments(mp4_path, hls_dir)
+    if cached is not None:
+        return cached
+    stat = mp4_path.stat()
 
     tmp_dir = hls_dir.parent / f".hls_tmp_{hls_dir.name}_{int(time.time() * 1000)}"
     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -163,6 +175,48 @@ class LiveBroadcastChannel:
         self._last_episode_id: str = ""
         self._up_next_title: str = ""
         self._has_emitted_any: bool = False
+        self._segmenting: set[str] = set()
+        self._seg_lock = threading.Lock()
+
+    def _schedule_presegment(self, ep: EpisodeRecord, mp4: Path) -> None:
+        hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
+        if get_cached_hls_segments(mp4, hls_dir) is not None:
+            return
+        with self._seg_lock:
+            if ep.episode_id in self._segmenting:
+                return
+            self._segmenting.add(ep.episode_id)
+
+        def _worker() -> None:
+            try:
+                ensure_hls_segments(mp4, hls_dir)
+            except Exception:
+                log.exception("Background HLS pre-segmentation failed for %s", ep.episode_id)
+            finally:
+                with self._seg_lock:
+                    self._segmenting.discard(ep.episode_id)
+
+        threading.Thread(target=_worker, name=f"hls-seg-{ep.episode_id}", daemon=True).start()
+
+    def start_warmup(self) -> None:
+        """Pre-segment all ready episodes on a background thread so live requests never wait on FFmpeg."""
+        def _warm() -> None:
+            for ep, mp4 in self._playable_episodes():
+                hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
+                if get_cached_hls_segments(mp4, hls_dir) is None:
+                    with self._seg_lock:
+                        if ep.episode_id in self._segmenting:
+                            continue
+                        self._segmenting.add(ep.episode_id)
+                    try:
+                        ensure_hls_segments(mp4, hls_dir)
+                    except Exception:
+                        log.exception("Warmup HLS pre-segmentation failed for %s", ep.episode_id)
+                    finally:
+                        with self._seg_lock:
+                            self._segmenting.discard(ep.episode_id)
+
+        threading.Thread(target=_warm, name="hls-warmup", daemon=True).start()
 
     def _resolve_video(self, ep: EpisodeRecord) -> Path | None:
         if ep.video_path and Path(ep.video_path).is_file():
@@ -196,11 +250,34 @@ class LiveBroadcastChannel:
 
         ep, mp4 = self._pick_next_episode(playable)
         hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
-        try:
-            segs = ensure_hls_segments(mp4, hls_dir)
-        except Exception:
-            log.exception("Failed building HLS segments for %s", ep.episode_id)
-            return False
+        segs = get_cached_hls_segments(mp4, hls_dir)
+        if segs is None:
+            # Avoid blocking live HTTP requests on FFmpeg when another episode is already segmented!
+            cached_playable: list[tuple[EpisodeRecord, Path, list[tuple[Path, float]]]] = []
+            for cand_ep, cand_mp4 in playable:
+                cand_segs = get_cached_hls_segments(cand_mp4, self.settings.episodes_dir / cand_ep.episode_id / "hls")
+                if cand_segs is not None:
+                    cached_playable.append((cand_ep, cand_mp4, cand_segs))
+            if cached_playable:
+                self._schedule_presegment(ep, mp4)
+                # Pick next already-cached episode cleanly
+                cached_ids = [e.episode_id for e, _, _ in cached_playable]
+                if self._last_episode_id in cached_ids and len(cached_playable) > 1:
+                    nxt = (cached_ids.index(self._last_episode_id) + 1) % len(cached_playable)
+                    ep, mp4, segs = cached_playable[nxt]
+                else:
+                    ep, mp4, segs = cached_playable[0]
+            else:
+                try:
+                    segs = ensure_hls_segments(mp4, hls_dir)
+                except Exception:
+                    log.exception("Failed building HLS segments for %s", ep.episode_id)
+                    return False
+
+        # Warm any remaining unsegmented episodes in the background so future transitions are instant
+        for cand_ep, cand_mp4 in playable:
+            if cand_ep.episode_id != ep.episode_id:
+                self._schedule_presegment(cand_ep, cand_mp4)
 
         cursor = start_at
         for idx, (seg_path, dur) in enumerate(segs):

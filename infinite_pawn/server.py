@@ -54,6 +54,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(cfg.db_path)
     spark_mode = SparkModeClient(cfg.spark_mode_url)
     broadcaster = LiveBroadcastChannel(cfg, store)
+    broadcaster.start_warmup()
 
     app = FastAPI(title="Infinite Pawn TV", version="0.1.0")
 
