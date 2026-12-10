@@ -1,3 +1,4 @@
+const playerShell = document.getElementById("player-shell");
 const player = document.getElementById("tv-player");
 const emptyState = document.getElementById("tv-empty");
 const pillLive = document.getElementById("pill-live");
@@ -6,6 +7,11 @@ const nowSub = document.getElementById("now-sub");
 const upNextBox = document.getElementById("up-next-box");
 const dealStrip = document.getElementById("deal-strip");
 const stripAsk = document.getElementById("strip-ask");
+const muteBtn = document.getElementById("mute-btn");
+const muteIcon = document.getElementById("mute-icon");
+const volSlider = document.getElementById("vol-slider");
+const fsBtn = document.getElementById("fs-btn");
+const fsIcon = document.getElementById("fs-icon");
 
 let hls = null;
 let streamAttached = false;
@@ -25,6 +31,21 @@ function setLiveBadge(text, on) {
   pillLive.classList.toggle("on", Boolean(on));
 }
 
+function syncAudioUI() {
+  const muted = player.muted || player.volume === 0;
+  muteIcon.textContent = muted ? "volume_off" : (player.volume < 0.5 ? "volume_down" : "volume_up");
+  playerShell.classList.toggle("is-muted", muted);
+  volSlider.value = muted ? "0" : String(player.volume);
+}
+
+function snapToLive() {
+  if (!hls || !hls.liveSyncPosition) return;
+  const lag = hls.liveSyncPosition - player.currentTime;
+  if (lag > 10 || lag < -2) {
+    player.currentTime = hls.liveSyncPosition;
+  }
+}
+
 function attachLiveStream(streamUrl) {
   if (streamAttached || !streamUrl) return;
   streamAttached = true;
@@ -34,9 +55,9 @@ function attachLiveStream(streamUrl) {
     hls = new window.Hls({
       lowLatencyMode: false,
       liveSyncDurationCount: 2,
-      liveMaxLatencyDurationCount: 5,
-      backBufferLength: 12,
-      maxBufferLength: 24,
+      liveMaxLatencyDurationCount: 4,
+      backBufferLength: 0,
+      maxBufferLength: 16,
       enableWorker: true,
     });
     hls.loadSource(streamUrl);
@@ -58,7 +79,6 @@ function attachLiveStream(streamUrl) {
       }
     });
   } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
-    // Native HLS (Safari / iOS)
     player.src = streamUrl;
     player.addEventListener("loadedmetadata", () => {
       player.play().catch(() => {});
@@ -84,6 +104,7 @@ async function refreshLive() {
 
     setLiveBadge("On air", true);
     attachLiveStream(data.stream_url || "/live/stream.m3u8");
+    snapToLive();
 
     const ep = data.now_playing;
     nowTitle.textContent = ep.title || "";
@@ -101,7 +122,51 @@ async function refreshLive() {
   }
 }
 
+muteBtn.addEventListener("click", () => {
+  if (player.muted || player.volume === 0) {
+    player.muted = false;
+    if (player.volume === 0) player.volume = 0.8;
+  } else {
+    player.muted = true;
+  }
+  player.play().catch(() => {});
+  syncAudioUI();
+});
+
+volSlider.addEventListener("input", () => {
+  const v = Number(volSlider.value);
+  player.volume = v;
+  player.muted = v === 0;
+  player.play().catch(() => {});
+  syncAudioUI();
+});
+
+fsBtn.addEventListener("click", () => {
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else if (playerShell.requestFullscreen) {
+    playerShell.requestFullscreen().catch(() => {});
+  } else if (player.webkitEnterFullscreen) {
+    player.webkitEnterFullscreen();
+  }
+});
+
+document.addEventListener("fullscreenchange", () => {
+  fsIcon.textContent = document.fullscreenElement ? "fullscreen_exit" : "fullscreen";
+});
+
+player.addEventListener("volumechange", syncAudioUI);
+
+// Keep live stream locked to live edge whenever a background tab becomes visible again
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    snapToLive();
+    player.play().catch(() => {});
+  }
+});
+
 function boot() {
+  syncAudioUI();
   refreshLive();
   setInterval(refreshLive, 6000);
 }

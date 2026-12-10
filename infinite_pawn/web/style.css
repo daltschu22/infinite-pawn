@@ -169,6 +169,74 @@ html, body {
   display: block;
   object-fit: contain;
   background: #000;
+  pointer-events: none;
+}
+
+/* Minimal live-TV overlay bar: LIVE badge + volume + fullscreen ONLY (no scrub/seek bar) */
+.tv-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 16px 12px;
+  background: linear-gradient(transparent, rgba(10, 12, 16, 0.82));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+
+.player-shell:hover .tv-bar,
+.player-shell:focus-within .tv-bar,
+.player-shell.is-muted .tv-bar {
+  opacity: 1;
+}
+
+.tv-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--md-radius-pill);
+  background: rgba(17, 19, 24, 0.78);
+  color: var(--md-live-fg);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.tv-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tv-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(17, 19, 24, 0.72);
+  color: var(--md-on-surface);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.tv-icon-btn:hover {
+  background: rgba(40, 42, 47, 0.95);
+}
+
+.tv-icon-btn .material-symbols-rounded {
+  font-size: 20px;
+}
+
+.vol-slider {
+  width: 76px;
+  accent-color: var(--md-primary);
+  cursor: pointer;
 }
 
 .player-empty {

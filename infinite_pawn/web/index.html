@@ -8,9 +8,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0..1,0&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=5" />
-  <script src="/static/vendor/hls.min.js?v=5" defer></script>
-  <script src="/static/app.js?v=5" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=6" />
+  <script src="/static/vendor/hls.min.js?v=6" defer></script>
+  <script src="/static/app.js?v=6" defer></script>
 </head>
 <body>
   <header class="app-bar">
@@ -32,14 +32,12 @@
   </header>
 
   <main class="page">
-    <div class="player-shell">
+    <div id="player-shell" class="player-shell">
       <video
         id="tv-player"
         playsinline
         autoplay
         muted
-        controls
-        controlsList="nodownload noplaybackrate"
         disablePictureInPicture
         oncontextmenu="return false;"
       ></video>
@@ -47,6 +45,21 @@
         <span class="material-symbols-rounded empty-icon" aria-hidden="true">tv_off</span>
         <h2>Channel standing by</h2>
         <p>Broadcast starting shortly.</p>
+      </div>
+      <div class="tv-bar">
+        <span class="tv-live-pill">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span>LIVE</span>
+        </span>
+        <div class="tv-controls">
+          <button id="mute-btn" class="tv-icon-btn" type="button" aria-label="Toggle sound">
+            <span id="mute-icon" class="material-symbols-rounded" aria-hidden="true">volume_off</span>
+          </button>
+          <input id="vol-slider" class="vol-slider" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume" />
+          <button id="fs-btn" class="tv-icon-btn" type="button" aria-label="Fullscreen">
+            <span id="fs-icon" class="material-symbols-rounded" aria-hidden="true">fullscreen</span>
+          </button>
+        </div>
       </div>
     </div>
 
