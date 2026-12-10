@@ -40,18 +40,20 @@ def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -
         if mode == "ltx25":
             frames = 1 + 8 * math.ceil((frames - 1) / 8)
         grid = 32 if mode == "ltx25" else 16 if mode.startswith("infinitetalk") else 1
-        if (video["width"], video["height"]) != (width // grid * grid, height // grid * grid):
+        if grid > 1:
+            width, height = (max(256, v // grid * grid) for v in (width, height))
+        if (video["width"], video["height"]) != (width, height):
             return False
         # InfiniteTalk's driving audio determines the actual length up to the requested cap.
         if mode.startswith("infinitetalk"):
-            if not 1 <= packets <= frames + 4:
+            if not 1 <= packets <= max(frames, 125) + 4:
                 return False
         elif abs(packets - frames) > 1:
             return False
         fps = 25 if mode.startswith("infinitetalk") else 24
         return (abs(float(video["duration"]) - packets / fps) < 0.15
                 and float(audio["duration"]) > 0
-                and abs(float(audio["duration"]) - float(video["duration"])) < 0.8)
+                and abs(float(audio["duration"]) - float(video["duration"])) < (1.7 if grid > 1 else 0.8))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
 

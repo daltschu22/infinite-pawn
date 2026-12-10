@@ -326,6 +326,11 @@ class Store:
 
     def publication_status(self) -> dict[str, dict]:
         with self._connect() as conn:
+            # Studio can open an older catalog before the producer has migrated it.
+            if self.read_only and not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episode_publication'"
+            ).fetchone():
+                return {}
             rows = conn.execute("""SELECT e.episode_id, e.rendered_at, p.published_at, coalesce(p.error,'') AS error
                 FROM episodes e LEFT JOIN episode_publication p ON p.episode_id=e.episode_id AND p.revision=e.rendered_at
                 WHERE e.status='ready'""")

@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from .backends import create_backend
-from .compositor import EpisodeCompositor
+from .compositor import EpisodeCompositor, probe_duration
 from .config import Settings
 from .db import Store
 from .media_library import ArchivePending, archive_episode, render_workspace, write_metadata
@@ -115,10 +115,18 @@ class EndlessProducer:
 
         active = self.settings.episodes_dir / episode_id
         checkpoint = active / "render-complete.json"
-        if skip_existing and rec.status != "ready" and checkpoint.is_file() and (active / "episode.mp4").is_file():
-            completed = json.loads(checkpoint.read_text())
-            if completed["episode_id"] == episode_id and (active / "episode.mp4").stat().st_size == completed["bytes"]:
-                return self._finish_archive(episode_id, active, completed["duration_sec"])
+        final = active / "episode.mp4"
+        if skip_existing and rec.status != "ready" and final.is_file():
+            if checkpoint.is_file():
+                completed = json.loads(checkpoint.read_text())
+                if completed["episode_id"] == episode_id and final.stat().st_size == completed["bytes"]:
+                    return self._finish_archive(episode_id, active, completed["duration_sec"])
+            elif self.settings.library_dir and (self.settings.library_dir / episode_id / "episode.mp4").is_file():
+                # A pre-checkpoint worker could stop after the NAS rename. Verify the existing
+                # archive against the original workspace before adding any new metadata to it.
+                duration = probe_duration(final)
+                if duration > 0:
+                    return self._finish_archive(episode_id, active, duration)
 
         if rec.status == "archiving" and (not active.is_dir() or not (active / "episode.mp4").is_file()):
             raise ArchivePending(f"{episode_id} is waiting for its completed archive")
@@ -190,6 +198,9 @@ class EndlessProducer:
         if self.settings.library_dir is not None:
             try:
                 archive_episode(active, self.settings.library_dir)
+                if not (active / "script.json").is_file():
+                    record = self.store.get_episode(episode_id)
+                    write_metadata(active / "script.json", json.loads(record.script_json))
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.store.set_episode_status(episode_id, "archiving", error=str(exc)[:1000])
                 raise ArchivePending(f"{episode_id} is waiting for archive: {exc}") from exc
