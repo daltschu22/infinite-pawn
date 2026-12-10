@@ -611,10 +611,12 @@
         const aep = d.producer.active_episode;
         const bar = document.getElementById("active-progress");
         if (act.phase === "writing_scripts") {
-          document.getElementById("active-summary").textContent =
-            `Writing scripts on Spark (${c.scripted} queued)…`;
-          document.getElementById("active-dialogue").textContent = act.dialogue || act.last_event || "";
           const batch = d.batches?.find(b => b.status === "running");
+          const phase = sm.working ? "Preparing scriptwriter on Spark" : "Writing scripts on Spark";
+          document.getElementById("active-summary").textContent = batch
+            ? `${phase} · ${batch.written} of ${batch.requested} scripts saved · ${batch.requested - batch.written} still to write`
+            : `${phase} · ${c.scripted} waiting to render`;
+          document.getElementById("active-dialogue").textContent = act.dialogue || act.last_event || "";
           bar.style.width = batch ? `${100 * batch.written / batch.requested}%` : "0%";
         } else if (aep) {
           const pct = aep.shots_total ? Math.round(((act.shot_index || aep.clips_done) / aep.shots_total) * 100) : 0;
