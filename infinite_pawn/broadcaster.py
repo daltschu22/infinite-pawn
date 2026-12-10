@@ -10,7 +10,7 @@ episode files are never exposed to browsers.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import logging
 import math
@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any
@@ -25,6 +26,7 @@ from typing import Any
 from .config import Settings
 from .db import Store
 from .models import EpisodeRecord
+from .media_library import write_metadata
 
 
 log = logging.getLogger(__name__)
@@ -54,13 +56,16 @@ def get_cached_hls_segments(mp4_path: Path, hls_dir: Path) -> list[tuple[Path, f
         stat = mp4_path.stat()
     except OSError:
         return None
+    generation = hls_dir / f"{stat.st_mtime_ns}-{stat.st_size}"
+    if generation.is_dir():
+        hls_dir = generation
     manifest_path = hls_dir / "manifest.json"
     if manifest_path.is_file():
         try:
             meta = json.loads(manifest_path.read_text(encoding="utf-8"))
             if meta.get("mtime_ns") == stat.st_mtime_ns and meta.get("size") == stat.st_size:
                 segs = [(hls_dir / item["file"], float(item["duration"])) for item in meta.get("segments", [])]
-                if segs and all(p.is_file() for p, _ in segs):
+                if segs and all(math.isfinite(d) and d > 0 and p.stat().st_size >= 188 for p, d in segs):
                     return segs
         except (OSError, ValueError, KeyError):
             pass
@@ -74,9 +79,9 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
         return cached
     stat = mp4_path.stat()
 
-    tmp_dir = hls_dir.parent / f".hls_tmp_{hls_dir.name}_{int(time.time() * 1000)}"
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    tmp_dir.mkdir(parents=True, exist_ok=True)
+    hls_dir.mkdir(parents=True, exist_ok=True)
+    generation = hls_dir / f"{stat.st_mtime_ns}-{stat.st_size}"
+    tmp_dir = Path(tempfile.mkdtemp(dir=hls_dir, prefix=".encoding-"))
     index_m3u8 = tmp_dir / "index.m3u8"
     try:
         probe = subprocess.run(
@@ -148,10 +153,27 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
             json.dumps({"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "segments": parsed}, indent=2),
             encoding="utf-8",
         )
-        shutil.rmtree(hls_dir, ignore_errors=True)
-        tmp_dir.replace(hls_dir)
+        if mp4_path.stat().st_mtime_ns != stat.st_mtime_ns:
+            raise RuntimeError("Episode changed during HLS preparation")
+        if generation.is_dir() and not get_cached_hls_segments(mp4_path, hls_dir):
+            # Keep damaged material out of the active cache while installing a verified replacement.
+            with tempfile.TemporaryDirectory(dir=hls_dir, prefix=".repair-") as staging:
+                generation.rename(Path(staging) / "damaged")
+                try:
+                    tmp_dir.rename(generation)
+                except OSError:
+                    (Path(staging) / "damaged").rename(generation)
+                    raise
+        try:
+            if tmp_dir.exists():
+                tmp_dir.rename(generation)
+        except OSError:
+            concurrent = get_cached_hls_segments(mp4_path, hls_dir)
+            if concurrent:
+                return concurrent
+            raise
         log.info("Pre-segmented HLS for %s: %d segments", mp4_path.parent.name, len(parsed))
-        return [(hls_dir / item["file"], float(item["duration"])) for item in parsed]
+        return [(generation / item["file"], float(item["duration"])) for item in parsed]
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -173,7 +195,7 @@ class LiveBroadcastChannel:
         self.grace_segments = max(2, grace_segments)
         self._lock = threading.Lock()
         self._timeline: deque[LiveSegment] = deque()
-        self._next_seq: int = 1
+        self._next_seq: int = time.time_ns() // 1_000_000
         self._discontinuity_seq: int = 0
         self._last_episode_id: str = ""
         self._up_next_title: str = ""
@@ -183,12 +205,48 @@ class LiveBroadcastChannel:
         self._stop_event = threading.Event()
         self._ticker_thread: threading.Thread | None = None
 
+        self._last_tick_seq = 0
+        self._last_advance = 0.0
+        self._checkpoint = settings.data_dir / "broadcast-state.json"
+        try:
+            state = json.loads(self._checkpoint.read_text())
+            timeline = deque(LiveSegment(**dict(row, path=Path(row["path"]))) for row in state["segments"])
+            if timeline:
+                self._next_seq = timeline[-1].seq + 1
+                self._last_episode_id = timeline[-1].episode_id
+                self._up_next_title = state.get("up_next", "")
+                self._discontinuity_seq = int(state["discontinuities"])
+                self._has_emitted_any = True
+                self._timeline = timeline
+        except FileNotFoundError:
+            pass
+        except (ValueError, TypeError, KeyError, OSError):
+            log.exception("Could not restore broadcast checkpoint")
+
+    def _save_clock(self) -> None:
+        write_metadata(self._checkpoint, {"discontinuities": self._discontinuity_seq, "up_next": self._up_next_title,
+            "segments": [dict(asdict(seg), path=str(seg.path)) for seg in self._timeline]})
+
+    def healthy(self) -> bool:
+        with self._lock:
+            if not self._last_advance or time.monotonic() - self._last_advance > 20:
+                return False
+            seg = next((s for s in self._timeline if s.seq == self._last_tick_seq), None)
+            try:
+                if seg:
+                    with seg.path.open("rb") as stream:
+                        packet = stream.read(188)
+                        return len(packet) == 188 and packet[0] == 0x47
+            except OSError:
+                pass
+            return False
+
     def _schedule_presegment(self, ep: EpisodeRecord, mp4: Path) -> None:
         hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
         if get_cached_hls_segments(mp4, hls_dir) is not None:
             return
         with self._seg_lock:
-            if ep.episode_id in self._segmenting:
+            if self._segmenting:
                 return
             self._segmenting.add(ep.episode_id)
 
@@ -211,15 +269,20 @@ class LiveBroadcastChannel:
 
         def _loop() -> None:
             log.info("Live 24/7 HLS broadcaster thread started")
+            next_scan = 0.0
             while not self._stop_event.is_set():
                 try:
                     # Pre-segment any newly synced episodes off-lock before ticking the timeline
-                    for ep, mp4 in self._playable_episodes():
-                        hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
-                        if get_cached_hls_segments(mp4, hls_dir) is None:
+                    if time.monotonic() >= next_scan:
+                        for ep, mp4 in self._playable_episodes():
                             self._schedule_presegment(ep, mp4)
+                        next_scan = time.monotonic() + 10
                     with self._lock:
-                        self._advance_locked(time.time())
+                        active = self._advance_locked(time.time())
+                        if active and active[-1].seq != self._last_tick_seq:
+                            if self._last_tick_seq and active[-1].seq > self._last_tick_seq:
+                                self._last_advance = time.monotonic()
+                            self._last_tick_seq = active[-1].seq
                 except Exception:
                     log.exception("Broadcaster tick failed")
                 self._stop_event.wait(1.0)
@@ -230,6 +293,8 @@ class LiveBroadcastChannel:
     def stop(self) -> None:
         """Signal the background broadcast ticker thread to stop."""
         self._stop_event.set()
+        if self._ticker_thread:
+            self._ticker_thread.join(timeout=5)
 
     def _resolve_video(self, ep: EpisodeRecord) -> Path | None:
         if ep.video_path and Path(ep.video_path).is_file():
@@ -281,11 +346,8 @@ class LiveBroadcastChannel:
                 else:
                     ep, mp4, segs = cached_playable[0]
             else:
-                try:
-                    segs = ensure_hls_segments(mp4, hls_dir)
-                except Exception:
-                    log.exception("Failed building HLS segments for %s", ep.episode_id)
-                    return False
+                self._schedule_presegment(ep, mp4)
+                return False
 
         # Warm any remaining unsegmented episodes in the background so future transitions are instant
         for cand_ep, cand_mp4 in playable:
@@ -320,20 +382,32 @@ class LiveBroadcastChannel:
         ids = [e.episode_id for e, _ in playable]
         nxt_idx = (ids.index(ep.episode_id) + 1) % len(playable)
         self._up_next_title = playable[nxt_idx][0].title if len(playable) > 1 else ""
+        self._save_clock()
         return True
 
     def _advance_locked(self, now: float) -> list[LiveSegment]:
         """Advance rolling live broadcast window to `now` and return active playlist segments."""
-        # If empty or severely stale (e.g. host suspend/resume), re-seed ~20s in the past
-        if not self._timeline or self._timeline[-1].end_at < now - 120.0:
-            self._timeline.clear()
+        if self._timeline and self._timeline[-1].end_at < now - 120:
+            # Fast-forward whole catalog rotations after downtime, preserving sequence numbers.
+            catalog = self._playable_episodes()
+            cached = [get_cached_hls_segments(mp4, self.settings.episodes_dir / ep.episode_id / "hls") or []
+                      for ep, mp4 in catalog]
+            cycle = sum(duration for segments in cached for _, duration in segments)
+            if cycle:
+                cycles = int((now - self._timeline[-1].end_at) // cycle)
+                if cycles:
+                    last = self._timeline[-1]
+                    offset = cycles * sum(map(len, cached))
+                    self._discontinuity_seq += sum(s.discontinuity for s in self._timeline) + cycles * sum(bool(c) for c in cached)
+                    self._next_seq += offset
+                    self._timeline = deque([replace(last, seq=last.seq + offset, discontinuity=False,
+                        start_at=last.start_at + cycles * cycle, end_at=last.end_at + cycles * cycle)])
+        if not self._timeline:
             if not self._queue_next_episode(now - 20.0):
                 return []
 
         # Keep at least 24s buffered ahead of `now` so transitions never starve
-        safety = 0
-        while self._timeline and self._timeline[-1].end_at < now + 24.0 and safety < 8:
-            safety += 1
+        while self._timeline and self._timeline[-1].end_at < now + 24.0:
             if not self._queue_next_episode(self._timeline[-1].end_at):
                 break
 

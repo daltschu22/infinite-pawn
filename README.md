@@ -30,7 +30,7 @@
           │  • Mid-deal black-and-gold History Trivia Popup Card
           │  • Brass lower-third chyrons, live corner bug, cash-register chime, loudnorm
           ▼
-  24/7 Web TV UI + "Bring Your Own Junk" Queue + Shop Ledger + Live MPEG-TS (/stream.ts)
+  24/7 HLS station and web player (/live/stream.m3u8)
 ```
 
 ## Reproducible Setup (From Scratch)
@@ -113,23 +113,21 @@ PAWN_LORA_TRIGGER=pawnstars_tv
 ### 5. Run the 24/7 TV Channel & Endless Producer
 
 ```bash
-# Terminal 1: Web TV player, submission queue, Shop Ledger, /playlist.m3u & /stream.ts
+# Terminal 1: Web TV player and continuous HLS station
 infinite-pawn serve --port 8095
 
 # Terminal 2: Endless alternating script-writer + GPU episode factory
 infinite-pawn produce --buffer 10
 ```
 
-### Deploy `besticandois.com` on Coolify (Local or Production)
+### Public station and local Studio
 
-This repo includes a Coolify-ready `docker-compose.yml`, `Dockerfile`, and `/api/health` endpoint:
+Coolify runs the `infinite-pawn` service from `docker-compose.yaml`. Create the external data volume named by `PAWN_DATA_VOLUME` before starting it. The service listens on container port 8095 and publishes to host loopback port 8794. The Cloudflare Tunnel sends the public hostname to that loopback origin. The player tunes into `/live/stream.m3u8` and the backend clock runs continuously.
 
-1. In Coolify, create a **New Resource → Public/Private Git Repository** pointing at this repo.
-2. Select **Docker Compose** build pack (uses `docker-compose.yml`).
-3. Assign your domain (local preview URL or `https://besticandois.com`) to service `web` on port **`8095`**.
-4. Optionally set `PAWN_SPARK_MODE_URL` in Coolify's environment variables so the top bar shows live DGX Spark GPU mode.
+`/api/health` checks the catalog. `/api/health/broadcast` checks that a scheduled segment is readable and the stream is advancing. The player reads `/api/live` for the current episode. Viewer writes and legacy endpoints default to disabled.
 
-### Plex Live TV / Tunarr / Dispatcharr
+On the producer, the local Studio shows queued scripts, render estimates, saved clips, completed episodes and their publication status. The Studio controls belong on the home network. Completed workspaces live under `PAWN_LIBRARY_DIR`. Each archive includes the finished MP4 and its script.
 
-- **Continuous Live MPEG-TS Channel:** `http://<host>:8095/stream.ts`
-- **Episode M3U Playlist:** `http://<host>:8095/playlist.m3u`
+- Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. The producer host runs this independently of the render queue.
+- Run `scripts/sync-to-coolify.sh --prune` to preview remote-only episode IDs. Pass selected IDs after `--prune` to withdraw them from the station. Their media and votes are retained.
+- Run `infinite-pawn backup-catalog` to make an online SQLite snapshot at `catalog/latest.sqlite3` beside the library. The producer host also runs it daily. To check a restore, copy the snapshot to a local temporary directory, run SQLite `PRAGMA integrity_check` there, and verify the episode and batch counts.

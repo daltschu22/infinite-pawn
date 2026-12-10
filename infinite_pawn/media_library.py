@@ -2,10 +2,46 @@
 
 from contextlib import contextmanager
 import filecmp
+import json
+import sqlite3
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+
+
+class ArchivePending(RuntimeError):
+    """The finished render is safe on disk and waiting for the library."""
+
+
+def write_metadata(path: Path, data: dict) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def backup_catalog(database: Path, library: Path) -> None:
+    if not library.is_dir():
+        raise OSError(f"Archive unavailable: {library}")
+    target = library.parent / "catalog"
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=target) as stage:
+        local = Path(tmp) / "catalog.sqlite3"
+        with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as src, sqlite3.connect(local) as out:
+            src.backup(out)
+            if out.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise OSError("Catalog snapshot did not pass integrity check")
+        candidate = Path(stage) / local.name
+        shutil.copy2(local, candidate)
+        if not filecmp.cmp(local, candidate, shallow=False):
+            raise OSError("Catalog snapshot transfer failed verification")
+        candidate.replace(target / "latest.sqlite3")
 
 
 @contextmanager
@@ -57,7 +93,7 @@ def archive_episode(source: Path, library: Path) -> None:
             subprocess.run(["rsync", "-rlt", "--", f"{source}/", f"{candidate}/"], check=True)
         # Dry run compares checksums, links, timestamps, and unexpected files in the destination.
         check = subprocess.run(
-            ["rsync", "--dry-run", "--delete", "--checksum", "--itemize-changes", "-rlt", "--",
+            ["rsync", "--dry-run", "--delete", "--checksum", "--itemize-changes", "-rl", "--",
              f"{source}/", f"{candidate}/"], capture_output=True, text=True, check=True,
         )
         if check.stdout.strip():

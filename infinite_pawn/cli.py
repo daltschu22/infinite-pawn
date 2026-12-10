@@ -21,7 +21,7 @@ from .dataset import (
 )
 from .db import Store
 from .media_library import archive_episode
-from .producer import EndlessProducer
+from .producer import EndlessProducer, publish_catalog
 from .renderer import EpisodeRenderer
 from .script_corpus import build_structured_writer_sft, extract_script_corpus
 from .server import create_app
@@ -151,7 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     p_tstwr.add_argument("--run-name", default="pawn_stars_writer_v1")
 
     sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
-    sub.add_parser("sync-coolify", help="Push ready episodes to Coolify and pull viewer submissions back into local DB.")
+    sync = sub.add_parser("sync-coolify", help="Push ready episodes to Coolify and import viewer submissions.")
+    sync.add_argument("--pending-only", action="store_true", help="Only publish unacknowledged revisions.")
+    sub.add_parser("backup-catalog", help="Save and verify an online SQLite snapshot in the NAS catalog folder.")
 
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
@@ -589,17 +591,15 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         return 0
 
     if args.cmd == "sync-coolify":
-        import os as _os
-        import subprocess as _sp
+        if not args.pending_only or settings.coolify_auto_sync:
+            publish_catalog(settings, store, pending_only=args.pending_only)
+        return 0
 
-        script_path = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
-        env = dict(_os.environ)
-        env["PAWN_DATA_DIR"] = str(settings.data_dir)
-        if settings.coolify_ssh:
-            env["PAWN_COOLIFY_SSH"] = settings.coolify_ssh
-        if settings.coolify_app_uuid:
-            env["PAWN_COOLIFY_APP_UUID"] = settings.coolify_app_uuid
-        _sp.run(["bash", str(script_path)], env=env, check=True)
+    if args.cmd == "backup-catalog":
+        from .media_library import backup_catalog
+        if settings.library_dir is None:
+            raise ValueError("Configure the episode library first")
+        backup_catalog(settings.db_path, settings.library_dir)
         return 0
 
     return 1

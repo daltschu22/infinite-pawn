@@ -488,6 +488,7 @@
           <button class="tab-btn active" data-tab="ready">Watch episodes (<span id="tab-ready-n">0</span>)</button>
           <button class="tab-btn" data-tab="to_write" hidden>Script queue (<span id="tab-writing-n">0</span>)</button>
           <button class="tab-btn" data-tab="scripted">Waiting to render (<span id="tab-scripted-n">0</span>)</button>
+          <button class="tab-btn" data-tab="archiving" hidden>Waiting for NAS</button>
           <button class="tab-btn" data-tab="rendering">Rendering (<span id="tab-rendering-n">0</span>)</button>
           <button class="tab-btn" data-tab="failed">Failed (<span id="tab-failed-n">0</span>)</button>
         </div>
@@ -600,7 +601,7 @@
         document.getElementById("kpi-counts").textContent = `${c.in_production} in production`;
         document.getElementById("kpi-counts-sub").textContent =
           (c.to_write == null ? "" : `${c.to_write} queued for writing · `) +
-          `${c.scripted} waiting to render · ${c.rendering} rendering`;
+          `${c.scripted} waiting to render · ${c.rendering} rendering` + (c.archiving ? ` · ${c.archiving} waiting for NAS` : "");
         document.querySelector('[data-tab="to_write"]').hidden = c.to_write == null;
         document.getElementById("tab-writing-n").textContent = c.to_write ?? 0;
         scriptQueue = (d.batches || []).filter(b => ["running", "queued"].includes(b.status) && b.unwritten > 0)
@@ -608,6 +609,7 @@
         if (currentTab === "to_write") renderScriptQueue();
         document.getElementById("tab-ready-n").textContent = c.ready;
         document.getElementById("tab-scripted-n").textContent = c.scripted;
+        document.querySelector('[data-tab="archiving"]').hidden = !c.archiving;
         document.getElementById("tab-rendering-n").textContent = c.rendering;
         document.getElementById("tab-failed-n").textContent = c.failed;
 
@@ -623,7 +625,7 @@
           const link = document.getElementById("channel-link");
           link.href = bl.url;
           link.hidden = false;
-          document.getElementById("kpi-live").textContent = bl.reachable ? `${bl.ready} synced` : "Unreachable";
+          document.getElementById("kpi-live").textContent = bl.reachable ? (bl.on_air ? `${bl.ready} synced · On air` : "Standing by") : "Unreachable";
           document.getElementById("kpi-live-sub").textContent = bl.now_playing
             ? `On air: ${bl.now_playing.title}` + (bl.up_next_title ? ` · Next: ${bl.up_next_title}` : "")
             : (bl.error || "Standing by");
@@ -635,7 +637,7 @@
         const st = d.storage || {};
         document.getElementById("storage-label").textContent = st.library_dir ? "NAS · finished video" : "Local episode storage";
         document.getElementById("kpi-storage").textContent = st.unavailable ? "Unavailable" : fmtBytes(st.episodes_bytes);
-        document.getElementById("kpi-storage-sub").textContent = st.unavailable ? st.library_dir : `${fmtBytes(st.disk_free_bytes)} free · ${st.library_dir || st.data_dir}`;
+        document.getElementById("kpi-storage-sub").textContent = st.unavailable ? st.library_dir : `${fmtBytes(st.workspace_bytes)} full workspace · ${fmtBytes(st.disk_free_bytes)} free · ${st.library_dir || st.data_dir}`;
 
         const cfg = d.config || {};
         document.getElementById("config-chips").innerHTML = [
@@ -770,6 +772,8 @@
               <div class="ep-meta">
                 <span class="chip">${fmtDur(e.duration_sec)} · ${e.shots} shots</span>
                 <span class="chip">${fmtBytes(e.mp4_bytes)}</span>
+                <span class="chip">${e.publication?.published_at ? "Published" : "Awaiting publish"}</span>
+                ${e.publication?.error ? `<span class="err-text">${esc(e.publication.error)}</span>` : ""}
                 <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? `${e.deal_type === "loan" ? "Loan" : "Sold"} ${fmtMoney(e.final_offer)}` : `Walked (ask ${fmtMoney(e.asking_price)})`}</span>
               </div>
               <div class="ep-actions">
@@ -787,7 +791,7 @@
               <td><strong>${esc(e.title)}</strong><div class="mono" style="color:var(--muted)">${esc(e.episode_id)}</div></td>
               <td>${esc(e.item_name)}</td>
               <td>${fmtMoney(e.asking_price)} → ${fmtMoney(e.final_offer)} <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? "Deal" : "Walk"}</span></td>
-              <td>${e.shots}</td>
+              <td>${e.shots}${e.long_lines?.length ? `<div class="kpi-sub">Long dialogue in shot ${e.long_lines.join(", ")}</div>` : ""}</td>
               <td>${e.error ? `<div class="err-text">${esc(e.error.slice(0, 180))}</div>` : `<span class="mono" style="color:var(--muted)">${esc(e.archetype || e.status)}</span>`}</td>
               <td><button class="btn" data-script="${esc(e.episode_id)}">Details</button>
               ${e.retry ? `<button class="btn" data-member="${esc(e.episode_id)}" data-batch="${esc(e.retry.batch_id)}">Retry episode</button><small> Failed attempts: ${esc(String(e.retry.attempts))}</small>` : ""}</td>
@@ -827,7 +831,7 @@
         <div class="shot-row">
           <span class="shot-beat">[${sh.index}] ${esc(sh.beat)} (${esc(sh.set_name)})</span>
           <span class="shot-speaker">${esc(sh.speaker_display || sh.speaker)}:</span>
-          <span>${esc(sh.dialogue)}</span>
+          <span>${esc(sh.dialogue)}${d.ref2va && sh.dialogue.trim().split(/\s+/).length > 30 ? ' <small class="chip">May exceed shot length</small>' : ""}</span>
         </div>
       `).join("");
       document.getElementById("modal-body").innerHTML = html;

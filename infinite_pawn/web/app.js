@@ -85,10 +85,11 @@ function syncAudioUI() {
 }
 
 function snapToLive() {
-  if (!hls || !hls.liveSyncPosition) return;
-  const lag = hls.liveSyncPosition - player.currentTime;
+  const edge = hls?.liveSyncPosition ?? (player.seekable.length ? player.seekable.end(player.seekable.length - 1) - 8 : null);
+  if (!Number.isFinite(edge)) return;
+  const lag = edge - player.currentTime;
   if (lag > 10 || lag < -2) {
-    player.currentTime = hls.liveSyncPosition;
+    player.currentTime = Math.max(0, edge);
   }
 }
 
@@ -149,6 +150,7 @@ async function refreshLive() {
     }
 
     setLiveBadge("On air", true);
+    if (streamAttached && (hls || player.canPlayType("application/vnd.apple.mpegurl"))) emptyState.classList.add("hidden");
     attachLiveStream(data.stream_url || "/live/stream.m3u8");
     snapToLive();
 
@@ -212,6 +214,14 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     snapToLive();
     player.play().catch(() => {});
+  }
+});
+
+player.addEventListener("playing", () => emptyState.classList.add("hidden"));
+player.addEventListener("error", () => {
+  if (!hls && player.canPlayType("application/vnd.apple.mpegurl")) {
+    streamAttached = false;
+    emptyState.classList.remove("hidden");
   }
 });
 

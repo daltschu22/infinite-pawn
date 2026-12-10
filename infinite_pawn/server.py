@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import json
 import logging
 from pathlib import Path
@@ -54,9 +55,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(cfg.db_path)
     spark_mode = SparkModeClient(cfg.spark_mode_url)
     broadcaster = LiveBroadcastChannel(cfg, store)
-    broadcaster.start()
+    @asynccontextmanager
+    async def lifespan(app):
+        broadcaster.start()
+        try:
+            yield
+        finally:
+            broadcaster.stop()
 
     app = FastAPI(
+        lifespan=lifespan,
         title="Infinite Pawn TV",
         version="0.1.0",
         docs_url=None,
@@ -102,6 +110,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def api_health() -> dict[str, Any]:
         counts = store.count_by_status()
         return {"ok": True, "ready": counts.get("ready", 0)}
+
+    @app.get("/api/health/broadcast")
+    def broadcast_health() -> JSONResponse:
+        ok = broadcaster.healthy()
+        return JSONResponse({"ok": ok}, status_code=200 if ok else 503, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/live")
     def api_live() -> JSONResponse:

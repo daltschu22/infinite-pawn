@@ -23,6 +23,10 @@ set -euo pipefail
 PRUNE=0
 if [ "${1:-}" = "--prune" ]; then
   PRUNE=1
+  shift
+elif [ "$#" -gt 0 ]; then
+  echo "Usage: $0 [--prune [episode_id ...]]" >&2
+  exit 2
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,6 +54,9 @@ if [ ! -f "$LOCAL_DB" ]; then
   exit 1
 fi
 
+exec 9>"$DATA_DIR/publish.lock"
+flock -w 120 9 || exit 1
+
 DOCKER_CMD="$(ssh -o BatchMode=yes "$COOLIFY_SSH" 'if sudo -n docker info >/dev/null 2>&1; then echo "sudo -n docker"; else echo "docker"; fi')"
 CID="$(ssh -o BatchMode=yes "$COOLIFY_SSH" "$DOCKER_CMD ps --filter name=${APP_UUID} --format '{{.Names}}' | head -n 1")"
 if [ -z "$CID" ]; then
@@ -64,7 +71,7 @@ NEEDED_TSV="$(mktemp)"
 trap 'rm -f "$TMP_JSON" "$PULLED_JSON" "$NEEDED_TSV"' EXIT
 
 # 1. Export ready local episodes + local scripted submissions list
-python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" <<'__EXPORT__'
+python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
 import json, re, sqlite3, sys
 from pathlib import Path
 
@@ -76,12 +83,15 @@ ready_eps = []
 for row in conn.execute("SELECT * FROM episodes WHERE status = 'ready' ORDER BY created_at ASC"):
     ep_id = row["episode_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+", ep_id):
-        continue
+        raise SystemExit("Invalid episode ID in catalog")
     mp4 = Path(row["video_path"]) if row["video_path"] else (data_dir / "episodes" / ep_id / "episode.mp4")
     if not mp4.is_file():
         mp4 = data_dir / "episodes" / ep_id / "episode.mp4"
-    if not mp4.is_file():
-        continue
+    if not mp4.is_file() or not mp4.stat().st_size:
+        raise SystemExit(f"Ready media unavailable: {ep_id}; sync stopped")
+    with mp4.open("rb") as stream:
+        if not stream.read(1):
+            raise SystemExit(f"Unreadable ready episode: {ep_id}")
     thumb = Path(row["thumbnail_path"]) if row["thumbnail_path"] else (data_dir / "episodes" / ep_id / "thumbnail.jpg")
     if not thumb.is_file():
         thumb = data_dir / "episodes" / ep_id / "thumbnail.jpg"
@@ -100,7 +110,7 @@ handled_subs = [
     )
 ]
 
-out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag}), encoding="utf-8")
+out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag, "withdraw": sys.argv[5:], "local_ids": [r[0] for r in conn.execute("SELECT episode_id FROM episodes")]}), encoding="utf-8")
 print(f"Found {len(ready_eps)} ready local episode(s).")
 __EXPORT__
 
@@ -124,6 +134,21 @@ print(json.dumps({"sizes": sizes, "revisions": revisions}))
 __SIZES__
 )"
 
+if [ "$PRUNE" = 1 ]; then
+  python3 - "$TMP_JSON" "$REMOTE_SIZES" <<'__PREVIEW__'
+import json, sys
+payload = json.load(open(sys.argv[1]))
+remote = json.loads(sys.argv[2])["revisions"]
+candidates = set(remote) - set(payload["local_ids"])
+print("Ready on Coolify only:", ", ".join(sorted(candidates)) or "(none)")
+requested = set(payload["withdraw"])
+if requested - candidates:
+    raise SystemExit("Refusing to withdraw IDs outside the preview")
+print("Selected for withdrawal:", ", ".join(sorted(requested)) or "(preview only)")
+__PREVIEW__
+  [ "$#" -gt 0 ] || exit 0
+fi
+
 # 3. Upload any missing or updated MP4s and thumbnails
 python3 - "$TMP_JSON" "$REMOTE_SIZES" > "$NEEDED_TSV" <<'__NEEDED__'
 import json, sys
@@ -133,23 +158,22 @@ for ep in bundle["episodes"]:
     ep_id = ep["episode_id"]
     revised = remote["revisions"].get(ep_id) != ep.get("rendered_at")
     if revised or remote["sizes"].get(f"{ep_id}/episode.mp4") != ep["_local_mp4_size"]:
-        print(f"{ep_id}\tepisode.mp4\t{ep['_local_mp4']}")
+        print(f"{ep_id}\tepisode.mp4\t{ep['_local_mp4_size']}\t{ep['_local_mp4']}")
     if ep["_local_thumb"] and (revised or remote["sizes"].get(f"{ep_id}/thumbnail.jpg") != ep["_local_thumb_size"]):
-        print(f"{ep_id}\tthumbnail.jpg\t{ep['_local_thumb']}")
+        print(f"{ep_id}\tthumbnail.jpg\t{ep['_local_thumb_size']}\t{ep['_local_thumb']}")
 __NEEDED__
 
-while IFS=$'\t' read -r ep_id rel_name local_path <&3; do
+while IFS=$'\t' read -r ep_id rel_name byte_count local_path <&3; do
   [ -z "$ep_id" ] && continue
   echo "  -> Uploading ${ep_id}/${rel_name}..."
   ssh -o BatchMode=yes "$COOLIFY_SSH" \
-    "$DOCKER_CMD exec -i '$CID' sh -c 'mkdir -p \"/data/episodes/${ep_id}\" && cat > \"/data/episodes/${ep_id}/${rel_name}.tmp\" && mv \"/data/episodes/${ep_id}/${rel_name}.tmp\" \"/data/episodes/${ep_id}/${rel_name}\"'" \
+    "$DOCKER_CMD exec -i '$CID' sh -c 'mkdir -p \"/data/episodes/${ep_id}\" && cat > \"/data/episodes/${ep_id}/${rel_name}.tmp\" && test \"\$(wc -c < /data/episodes/${ep_id}/${rel_name}.tmp)\" -eq ${byte_count} && mv \"/data/episodes/${ep_id}/${rel_name}.tmp\" \"/data/episodes/${ep_id}/${rel_name}\"'" \
     < "$local_path"
 done 3< "$NEEDED_TSV"
 
 # 4. Merge ready episodes into Coolify SQLite DB (preserving votes/channel_state/submissions) & fetch pending viewer submissions
 MERGE_PY_B64="$(base64 -w0 <<'__MERGE__'
-import json, shutil, sqlite3, sys
-from pathlib import Path
+import json, sqlite3, sys
 
 payload = json.loads(sys.stdin.read())
 conn = sqlite3.connect("/data/infinite_pawn.db", timeout=30)
@@ -157,10 +181,8 @@ conn.row_factory = sqlite3.Row
 conn.execute("PRAGMA journal_mode=WAL;")
 
 upserted = 0
-keep_ids = []
 for ep in payload.get("episodes", []):
     ep_id = ep["episode_id"]
-    keep_ids.append(ep_id)
     conn.execute(
         """
         INSERT INTO episodes (
@@ -225,19 +247,10 @@ for sub in payload.get("handled_submissions", []):
     )
 
 pruned = 0
-if payload.get("prune") and keep_ids:
-    placeholders = ",".join("?" for _ in keep_ids)
-    old_rows = conn.execute(
-        f"SELECT episode_id FROM episodes WHERE episode_id NOT IN ({placeholders})",
-        keep_ids,
-    ).fetchall()
-    for r in old_rows:
-        old_id = r["episode_id"]
-        conn.execute("DELETE FROM episodes WHERE episode_id = ?", (old_id,))
-        conn.execute("DELETE FROM episode_votes WHERE episode_id = ?", (old_id,))
-        shutil.rmtree(Path("/data/episodes") / old_id, ignore_errors=True)
-        pruned += 1
-    conn.execute("DELETE FROM channel_state WHERE current_episode_id NOT IN (" + placeholders + ")", keep_ids)
+for old_id in payload.get("withdraw", []):
+    if old_id in payload["local_ids"]:
+        raise SystemExit("Refusing to withdraw a local episode")
+    pruned += conn.execute("UPDATE episodes SET status = 'withdrawn' WHERE episode_id = ? AND status = 'ready'", (old_id,)).rowcount
 
 conn.commit()
 pending = [dict(r) for r in conn.execute("SELECT * FROM submissions WHERE status = 'pending' ORDER BY id ASC")]
@@ -251,13 +264,20 @@ ssh -o BatchMode=yes "$COOLIFY_SSH" \
   < "$TMP_JSON" > "$PULLED_JSON"
 
 # 5. Merge any new pending viewer submissions from Coolify into local DB (deduped)
-python3 - "$LOCAL_DB" "$PULLED_JSON" <<'__PULL__'
+python3 - "$LOCAL_DB" "$PULLED_JSON" "$TMP_JSON" <<'__PULL__'
 import json, sqlite3, sys
 
-db_path, pulled_path = sys.argv[1], sys.argv[2]
+db_path, pulled_path, sent_path = sys.argv[1:]
 res = json.loads(open(pulled_path, encoding="utf-8").read())
 conn = sqlite3.connect(db_path, timeout=30)
 conn.execute("PRAGMA journal_mode=WAL;")
+
+conn.execute("CREATE TABLE IF NOT EXISTS episode_publication (episode_id TEXT PRIMARY KEY, revision TEXT NOT NULL, published_at TEXT, error TEXT NOT NULL DEFAULT '')")
+for ep in json.load(open(sent_path))["episodes"]:
+    conn.execute("""INSERT INTO episode_publication VALUES (?, ?, CURRENT_TIMESTAMP, '')
+                    ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision,
+                    published_at=excluded.published_at, error='' WHERE episode_publication.revision != excluded.revision
+                    OR episode_publication.published_at IS NULL""", (ep["episode_id"], ep["rendered_at"]))
 
 imported = 0
 for sub in res.get("pending_submissions", []):

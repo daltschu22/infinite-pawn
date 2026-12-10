@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from typing import Any
 
@@ -20,6 +22,38 @@ from .spark_mode import SparkModeClient
 
 
 log = logging.getLogger(__name__)
+
+
+def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -> bool:
+    """Check the actual saved packets before skipping GPU work on resume."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-count_packets", "-show_entries",
+             "stream=codec_type,width,height,duration,nb_frames,nb_read_packets", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        tracks = {s["codec_type"]: s for s in json.loads(result.stdout)["streams"]}
+        video, audio = tracks["video"], tracks["audio"]
+        packets = int(video["nb_read_packets"])
+        if result.stderr or packets != int(video["nb_frames"]) or int(audio["nb_read_packets"]) != int(audio["nb_frames"]):
+            return False
+        if mode == "ltx25":
+            frames = 1 + 8 * math.ceil((frames - 1) / 8)
+        grid = 32 if mode == "ltx25" else 16 if mode.startswith("infinitetalk") else 1
+        if (video["width"], video["height"]) != (width // grid * grid, height // grid * grid):
+            return False
+        # InfiniteTalk's driving audio determines the actual length up to the requested cap.
+        if mode.startswith("infinitetalk"):
+            if not 1 <= packets <= frames + 4:
+                return False
+        elif abs(packets - frames) > 1:
+            return False
+        fps = 25 if mode.startswith("infinitetalk") else 24
+        return (abs(float(video["duration"]) - packets / fps) < 0.15
+                and float(audio["duration"]) > 0
+                and abs(float(audio["duration"]) - float(video["duration"])) < 0.8)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return False
 
 
 def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = 90, max_frames: int = 243) -> int:
@@ -551,8 +585,11 @@ class EpisodeRenderer:
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
             clip_paths.append(clip_path)
-            if skip_existing and clip_path.is_file() and clip_path.stat().st_size > 10_000:
-                continue
+            frames = shot_frame_counts.get(shot.index, shot.frames)
+            if skip_existing and clip_path.is_file():
+                if reusable_clip(clip_path, w, h, frames, self.settings.video_mode):
+                    continue
+                log.warning("[%s] Replacing incomplete or mismatched saved clip %s", script.episode_id, clip_path.name)
 
             # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> / driving audio
             spoken_wav = shot_voice_wavs.get(shot.index)
@@ -589,7 +626,6 @@ class EpisodeRenderer:
                 ref_image_count=len(ref_imgs) if (ref_imgs and use_ref2va) else 0,
                 is_two_shot=shot_is_two_shot.get(shot.index, False),
             )
-            frames = shot_frame_counts.get(shot.index, shot.frames)
             log.info(
                 "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
                 script.episode_id,

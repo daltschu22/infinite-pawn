@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import shutil
@@ -25,6 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from .config import Settings, load_show_bible
 from .db import Store
 from .render_timing import clip_save_times, render_started_at, shot_pace
+from .renderer import frames_for_dialogue_ref2va
 from .spark_mode import SparkModeClient
 from .studio_jobs import StudioQueue, producer_processes
 
@@ -114,7 +116,7 @@ def _dir_size_bytes(path: Path) -> int:
     total = 0
     try:
         for p in path.rglob("*"):
-            if p.is_file():
+            if not p.is_symlink() and p.is_file():
                 try:
                     total += p.stat().st_size
                 except OSError:
@@ -175,7 +177,41 @@ def _read_timings(path: Path, episodes_dir: Path) -> list[dict[str, Any]]:
     return recent
 
 
-def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]]) -> dict[str, Any]:
+@lru_cache(maxsize=512)
+def _shot_frames(script_json: str) -> dict[int, int]:
+    shots = json.loads(script_json)["shots"]
+    return {shot["index"]: frames_for_dialogue_ref2va(shot["dialogue"]) for shot in shots}
+
+
+def _frame_rate(lines: list[str], video_mode: str) -> float | None:
+    """Median wall seconds per frame from matching GPU renders."""
+    samples = []
+    started = {}
+    for line in lines:
+        message = SHOT_RE.search(line)
+        try:
+            if message:
+                started[int(message["idx"])] = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")
+            if "Rendered video shot_" not in line or "[tensorfold] " not in line:
+                continue
+            report = json.loads(line.rsplit("[tensorfold] ", 1)[1])
+            if video_mode != f'{report["model"]}_{report["mode"]}':
+                continue
+            secs, frames = float(report["total_s"]), int(report["frames"])
+            idx = int(line.split("Rendered video shot_", 1)[1].split("_", 1)[0])
+            if idx in started:
+                wall = (datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f") - started.pop(idx)).total_seconds()
+                if secs <= wall < secs * 1.25:
+                    secs = wall
+            if math.isfinite(secs) and secs > 0 and frames > 0:
+                samples.append(secs / frames)
+        except (ValueError, TypeError, KeyError):
+            continue
+    return median(samples[-30:]) if samples else None
+
+
+def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]],
+                   frames: dict[int, int] | None = None, sec_per_frame: float | None = None) -> dict[str, Any]:
     started = render_started_at(ep_dir)
     saved = clip_save_times(ep_dir)
     recent = [row for row in timings if not row.get("rebuild")][:5]
@@ -202,6 +238,13 @@ def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]])
             next_save = started + first_clip
         if next_save is not None:
             finish = max(time.time(), next_save) + (remaining - 1) * pace + (compose or 0)
+    if remaining and frames and sec_per_frame:
+        saved_indices = {int(m[1]) for clip in (ep_dir / "clips").glob("shot_*.mp4")
+                         if (m := re.match(r"shot_(\d+)_", clip.name))}
+        todo = [n * sec_per_frame for idx, n in frames.items() if idx not in saved_indices]
+        if todo and (saved or started):
+            first = todo[0] if saved else recent_median("first_clip_sec") or todo[0]
+            finish = max(time.time(), (saved[-1] if saved else started) + first) + sum(todo[1:]) + (compose or 0)
     return {"clips_done": len(saved), "started_at": started, "estimated_finish_at": finish}
 
 
@@ -259,6 +302,8 @@ def create_studio_app(
                 h = json.loads(resp.read().decode("utf-8"))
                 info["reachable"] = bool(h.get("ok"))
                 info["ready"] = int(h.get("ready") or 0)
+            with urlopen(f"{public_url.rstrip('/')}/api/health/broadcast", timeout=2.5) as resp:
+                info["on_air"] = bool(json.load(resp).get("ok"))
             with urlopen(f"{public_url.rstrip('/')}/api/live", timeout=2.5) as resp:
                 lv = json.loads(resp.read().decode("utf-8"))
                 info["now_playing"] = lv.get("now_playing")
@@ -271,23 +316,22 @@ def create_studio_app(
 
     def _get_storage_stats() -> dict[str, Any]:
         now = time.time()
-        if now - storage_cache["ts"] < 30.0 and storage_cache["data"]:
+        if now - storage_cache["ts"] < 120.0 and storage_cache["data"]:
             return storage_cache["data"]
         storage_root = cfg.library_dir or cfg.data_dir
         if cfg.library_dir and not cfg.library_dir.is_dir():
             return {"library_dir": str(cfg.library_dir), "unavailable": True}
         du = shutil.disk_usage(storage_root)
-        if cfg.library_dir:
-            ep_bytes = 0
-            for ep in store.list_ready_episodes_chronological():
-                try:
-                    ep_bytes += (cfg.library_dir / ep.episode_id / "episode.mp4").stat().st_size
-                except FileNotFoundError:
-                    continue
-        else:
-            ep_bytes = _dir_size_bytes(cfg.episodes_dir)
+        root = cfg.library_dir or cfg.episodes_dir
+        ep_bytes = 0
+        for ep in store.list_ready_episodes_chronological():
+            try:
+                ep_bytes += (root / ep.episode_id / "episode.mp4").stat().st_size
+            except FileNotFoundError:
+                continue
         data = {
             "episodes_bytes": ep_bytes,
+            "workspace_bytes": _dir_size_bytes(root),
             "library_dir": str(cfg.library_dir or ""),
             "disk_total_bytes": du.total,
             "disk_used_bytes": du.used,
@@ -340,8 +384,9 @@ def create_studio_app(
         if not batches or not any(b["status"] == "running" for b in batches):
             procs = [p for p in procs if p["command"] != "studio-work"]
         log_path = cfg.data_dir / "batch.log"
-        log_lines = _read_log_tail(log_path, max_lines=60)
-        activity = _parse_active_activity(log_lines, running=bool(procs))
+        log_lines = _read_log_tail(log_path, max_lines=450)
+        sec_per_frame = _frame_rate(log_lines, cfg.video_mode)
+        activity = _parse_active_activity(log_lines[-60:], running=bool(procs))
 
         timings = _read_timings(cfg.data_dir / "render_timings.jsonl", cfg.episodes_dir)
         rendering_eps = store.list_episodes(status="rendering", limit=3)
@@ -362,7 +407,7 @@ def create_studio_app(
                 "asking_price": rec.asking_price,
                 "shots_total": script_shots,
                 "keyframes_done": kfs_done,
-                **_episode_clock(ep_dir, script_shots, timings),
+                **_episode_clock(ep_dir, script_shots, timings, _shot_frames(rec.script_json), sec_per_frame),
             }
 
         try:
@@ -377,6 +422,21 @@ def create_studio_app(
         to_write = sum(b["unwritten"] for b in (batches or []) if b["status"] in ("queued", "running"))
         queued_total = to_write + counts.get("scripted", 0) + counts.get("rendering", 0)
 
+        queue_sec = queued_total * eta_per_ep_sec
+        if sec_per_frame:
+            def timing_median(key: str) -> float:
+                values = [t[key] for t in timings if not t.get("rebuild") and t.get(key)][:5]
+                return median(values) if values else 0.0
+
+            first_clip, compose = timing_median("first_clip_sec"), timing_median("compose_sec")
+            queue_sec = to_write * eta_per_ep_sec
+            for episode in store.list_episodes(status="scripted", limit=-1):
+                frames = list(_shot_frames(episode.script_json).values())
+                queue_sec += ((first_clip or frames[0] * sec_per_frame) + sum(frames[1:]) * sec_per_frame + compose
+                              if frames else eta_per_ep_sec)
+            if active_ep:
+                finish = active_ep["estimated_finish_at"]
+                queue_sec += max(0, finish - time.time()) if finish else eta_per_ep_sec
         return {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "show_title": bible["show"]["title"],
@@ -390,7 +450,8 @@ def create_studio_app(
             "spark": spark,
             "counts": {
                 "to_write": to_write if batches is not None else None,
-                "in_production": queued_total,
+                "in_production": queued_total + counts.get("archiving", 0),
+                "archiving": counts.get("archiving", 0),
                 "ready": int(counts.get("ready", 0)),
                 "scripted": int(counts.get("scripted", 0)),
                 "rendering": int(counts.get("rendering", 0)),
@@ -398,9 +459,10 @@ def create_studio_app(
             },
             "timings": {
                 "rows": timings[:25],
+                "seconds_per_frame": sec_per_frame,
                 "latest_min": round(latest_sec / 60.0, 1) if latest_sec else None,
                 "avg_recent_min": round(avg_sec / 60.0, 1) if avg_sec else None,
-                "est_queue_hours": round((queued_total * eta_per_ep_sec) / 3600.0, 1) if queued_total else 0.0,
+                "est_queue_hours": round(queue_sec / 3600.0, 1) if queued_total else 0.0,
             },
             "broadcast_live": _get_public_broadcast() if public_url else None,
             "ready_runtime_sec": store.ready_runtime_sec(),
@@ -422,17 +484,21 @@ def create_studio_app(
         eps = store.list_episodes(status=status or None, limit=limit + 1, offset=max(0, offset), search=search)
         out = []
         failed = jobs.failed_members() if jobs and any(e.status == "failed" for e in eps[:limit]) else {}
+        publications = store.publication_status() if any(e.status == "ready" for e in eps[:limit]) else {}
         for e in eps[:limit]:
             ep_dir = cfg.episodes_dir / e.episode_id
             mp4 = Path(e.video_path) if e.video_path else (ep_dir / "episode.mp4")
             mp4_bytes = mp4.stat().st_size if mp4.is_file() else 0
             thumb = Path(e.thumbnail_path) if e.thumbnail_path else (ep_dir / "thumbnail.jpg")
             has_thumb = thumb.is_file() or (ep_dir / "refs" / "item.png").is_file()
+            long_lines = []
             shots_count = 0
             archetype = ""
             deal_type = "sale"
             try:
                 sdata = json.loads(e.script_json)
+                if cfg.video_mode.startswith("ref2va"):
+                    long_lines = [sh["index"] for sh in sdata.get("shots", []) if len(sh["dialogue"].split()) > 30]
                 shots_count = len(sdata.get("shots") or [])
                 archetype = str(sdata.get("archetype") or "")
                 deal_type = sdata.get("deal_type", "sale")
@@ -450,6 +516,8 @@ def create_studio_app(
                     "status": e.status,
                     "duration_sec": round(e.duration_sec or 0.0, 2),
                     "shots": shots_count,
+                    "long_lines": long_lines,
+                    "publication": publications.get(e.episode_id),
                     "archetype": archetype,
                     "deal_type": deal_type,
                     "mp4_bytes": mp4_bytes,
@@ -489,6 +557,7 @@ def create_studio_app(
             "clips_rendered": len(clips),
             "keyframes_rendered": len(kfs),
             "script": json.loads(ep.script_json),
+            "ref2va": cfg.video_mode.startswith("ref2va"),
         }
 
     @app.get("/api/studio/episodes/{episode_id}/video")

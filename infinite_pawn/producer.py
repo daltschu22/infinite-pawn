@@ -14,7 +14,7 @@ from .backends import create_backend
 from .compositor import EpisodeCompositor
 from .config import Settings
 from .db import Store
-from .media_library import archive_episode, render_workspace
+from .media_library import ArchivePending, archive_episode, render_workspace, write_metadata
 from .models import EpisodeScript
 from .render_timing import clip_save_times, mark_render_start, shot_pace
 from .renderer import EpisodeRenderer
@@ -23,6 +23,22 @@ from .writer import EpisodeWriter
 
 
 log = logging.getLogger(__name__)
+
+
+def publish_catalog(settings: Settings, store: Store, *, pending_only: bool = False) -> None:
+    pending = store.publication_status()
+    if pending_only and not any(not row["published_at"] for row in pending.values()):
+        return
+    script = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
+    env = dict(os.environ, PAWN_DATA_DIR=str(settings.data_dir), PAWN_COOLIFY_SSH=settings.coolify_ssh,
+               PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid)
+    try:
+        result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=600)
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout).strip()[-500:] or "Coolify sync failed")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        store.publish_failed(pending, str(exc))
+        raise
 
 
 class EndlessProducer:
@@ -97,6 +113,16 @@ class EndlessProducer:
             raise ValueError(f"Episode not found: {episode_id}")
         script = EpisodeScript.from_dict(json.loads(rec.script_json))
 
+        active = self.settings.episodes_dir / episode_id
+        checkpoint = active / "render-complete.json"
+        if skip_existing and rec.status != "ready" and checkpoint.is_file() and (active / "episode.mp4").is_file():
+            completed = json.loads(checkpoint.read_text())
+            if completed["episode_id"] == episode_id and (active / "episode.mp4").stat().st_size == completed["bytes"]:
+                return self._finish_archive(episode_id, active, completed["duration_sec"])
+
+        if rec.status == "archiving" and (not active.is_dir() or not (active / "episode.mp4").is_file()):
+            raise ArchivePending(f"{episode_id} is waiting for its completed archive")
+
         if self.spark_mode.configured:
             if self.settings.spark_auto_switch:
                 log.info("Switching Spark to video mode (%s)", self.settings.spark_video_mode)
@@ -107,7 +133,6 @@ class EndlessProducer:
                     f"not '{self.settings.spark_video_mode}' (set PAWN_SPARK_AUTO_SWITCH=true to switch automatically)"
                 )
 
-        active = self.settings.episodes_dir / episode_id
         published = active.is_symlink() or bool(rec.video_path and (active / "episode.mp4").is_file())
         if active.is_symlink() and not (active / "episode.mp4").is_file():
             raise RuntimeError(f"Published episode is unavailable at {active}")
@@ -121,7 +146,8 @@ class EndlessProducer:
                 t_after_render = time.monotonic()
                 saved = clip_save_times(work) if not published else []
                 video, thumb, dur = self.compositor.compose_episode(script, ep_dir, clips)
-            final_mp4, thumb_jpg = active / video.name, active / thumb.name
+                write_metadata(work / "script.json", script.to_dict())
+                write_metadata(work / "render-complete.json", {"episode_id": episode_id, "duration_sec": dur, "bytes": video.stat().st_size})
             compose_sec = time.monotonic() - t_after_render
             timing = {
                 "episode_id": episode_id,
@@ -151,40 +177,34 @@ class EndlessProducer:
                     fh.write(json.dumps(timing) + "\n")
             except OSError:
                 pass
-            if self.settings.library_dir is not None:
-                archive_episode(active, self.settings.library_dir)
-            self.store.set_episode_status(
-                episode_id,
-                "ready",
-                video_path=str(final_mp4),
-                thumbnail_path=str(thumb_jpg),
-                duration_sec=dur,
-            )
-            self._maybe_sync_coolify()
-            return str(final_mp4), dur
+            return self._finish_archive(episode_id, active, dur)
+        except ArchivePending:
+            raise
         except Exception as exc:
             log.exception("Failed rendering %s", episode_id)
             if not published:
                 self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
             raise
 
+    def _finish_archive(self, episode_id: str, active: Path, duration: float) -> tuple[str, float]:
+        if self.settings.library_dir is not None:
+            try:
+                archive_episode(active, self.settings.library_dir)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.store.set_episode_status(episode_id, "archiving", error=str(exc)[:1000])
+                raise ArchivePending(f"{episode_id} is waiting for archive: {exc}") from exc
+        final = active / "episode.mp4"
+        self.store.set_episode_status(episode_id, "ready", video_path=str(final),
+                                      thumbnail_path=str(active / "thumbnail.jpg"), duration_sec=duration)
+        self._maybe_sync_coolify()
+        return str(final), duration
+
     def _maybe_sync_coolify(self) -> None:
-        """If configured with PAWN_COOLIFY_AUTO_SYNC=true, push newly ready episode to Coolify."""
-        if not (self.settings.coolify_auto_sync and self.settings.coolify_ssh and self.settings.coolify_app_uuid):
-            return
-        script_path = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
-        if not script_path.is_file():
-            return
-        env = dict(os.environ)
-        env["PAWN_DATA_DIR"] = str(self.settings.data_dir)
-        env["PAWN_COOLIFY_SSH"] = self.settings.coolify_ssh
-        env["PAWN_COOLIFY_APP_UUID"] = self.settings.coolify_app_uuid
-        try:
-            start = time.monotonic()
-            subprocess.run(["bash", str(script_path)], env=env, check=True)
-            log.info("Synced finished episodes to Coolify in %.1fs", time.monotonic() - start)
-        except Exception as exc:
-            log.warning("Coolify auto-sync failed (episode is still saved locally): %s", exc)
+        if self.settings.coolify_auto_sync:
+            try:
+                publish_catalog(self.settings, self.store, pending_only=True)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                log.warning("Publish queued for retry: %s", exc)
 
     def _spark_mode_ready(self, target_mode: str) -> tuple[bool, str]:
         """Check Spark mode safely without letting a transient outage crash the 24/7 loop."""
@@ -213,6 +233,16 @@ class EndlessProducer:
         )
         while max_episodes == 0 or rendered_count < max_episodes:
             counts = self.store.count_by_status()
+            # This loop runs under the CLI producer lock. Finish interrupted work first.
+            interrupted = self.store.list_episodes(status="archiving", limit=1) or self.store.list_episodes(status="rendering", limit=1)
+            if interrupted:
+                try:
+                    self.render_episode(interrupted[0].episode_id)
+                    rendered_count += 1
+                except Exception as exc:
+                    log.warning("Could not resume %s: %s", interrupted[0].episode_id, exc)
+                    time.sleep(idle_sleep_sec)
+                continue
             queued_scripts = counts.get("scripted", 0) + counts.get("rendering", 0)
             has_submission = self.store.next_pending_submission() is not None
 

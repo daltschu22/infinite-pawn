@@ -13,6 +13,7 @@ import subprocess
 import time
 from typing import Any
 
+from .media_library import ArchivePending
 from .db import episode_status_counts
 from .producer import EndlessProducer
 
@@ -181,6 +182,9 @@ class StudioQueue:
             episode_id = ep["episode_id"]
             try:
                 producer.render_episode(episode_id, skip_existing=True)
+            except ArchivePending as exc:
+                log.warning("%s", exc)
+                return
             except Exception as exc:
                 log.exception("Render failed for %s in batch %s", episode_id, batch_id)
                 with self.connect() as conn:

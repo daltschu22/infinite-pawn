@@ -40,6 +40,7 @@ def test_fallback_script_store_and_ledger(tmp_path: Path):
     assert store.next_pending_submission() is None
     assert store.next_unrendered_episode().episode_id == rec.episode_id
 
+    store.set_episode_status(script.episode_id, "ready")
     ledger = store.shop_ledger()
     assert ledger["deals_closed"] == 1
     assert ledger["total_cash_spent"] == script.final_offer

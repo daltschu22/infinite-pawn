@@ -62,6 +62,10 @@ class Store:
                     rendered_at TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS episode_publication (
+                    episode_id TEXT PRIMARY KEY, revision TEXT NOT NULL, published_at TEXT, error TEXT NOT NULL DEFAULT ''
+                );
+
                 CREATE TABLE IF NOT EXISTS episode_openings (
                     episode_id TEXT PRIMARY KEY,
                     cue TEXT NOT NULL
@@ -320,6 +324,20 @@ class Store:
         finally:
             conn.close()
 
+    def publication_status(self) -> dict[str, dict]:
+        with self._connect() as conn:
+            rows = conn.execute("""SELECT e.episode_id, e.rendered_at, p.published_at, coalesce(p.error,'') AS error
+                FROM episodes e LEFT JOIN episode_publication p ON p.episode_id=e.episode_id AND p.revision=e.rendered_at
+                WHERE e.status='ready'""")
+            return {r["episode_id"]: dict(r) for r in rows}
+
+    def publish_failed(self, pending: dict[str, dict], message: str) -> None:
+        with self._connect() as conn:
+            conn.executemany("""INSERT INTO episode_publication VALUES (?, ?, NULL, ?)
+                ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision, published_at=NULL, error=excluded.error
+                WHERE episode_publication.published_at IS NULL OR episode_publication.revision < excluded.revision""",
+                [(key, value["rendered_at"], message[:500]) for key, value in pending.items() if not value["published_at"]])
+
     def ready_runtime_sec(self) -> float:
         with self._connect() as conn:
             return conn.execute("SELECT COALESCE(SUM(duration_sec), 0) FROM episodes WHERE status = 'ready'").fetchone()[0]
@@ -364,24 +382,29 @@ class Store:
             rows = conn.execute(
                 """
                 SELECT episode_id, title, item_name, asking_price, appraised_value,
-                       final_offer, deal_closed, status, submitted_by, rendered_at
-                FROM episodes
+                       final_offer, deal_closed, status, submitted_by, rendered_at,
+                       coalesce(json_extract(script_json, '$.deal_type'), 'sale') AS deal_type
+                FROM episodes WHERE status = 'ready'
                 ORDER BY created_at DESC
                 """
             ).fetchall()
         deals_closed = [dict(r) for r in rows if r["deal_closed"]]
+        purchases = [r for r in deals_closed if r["deal_type"] == "sale"]
+        loans = [r for r in deals_closed if r["deal_type"] == "loan"]
         walk_outs = [dict(r) for r in rows if not r["deal_closed"]]
-        total_spent = sum(int(r["final_offer"]) for r in deals_closed)
+        total_spent = sum(int(r["final_offer"]) for r in purchases)
         total_asked = sum(int(r["asking_price"]) for r in rows)
         return {
             "total_deals_evaluated": len(rows),
             "deals_closed": len(deals_closed),
             "walk_outs": len(walk_outs),
             "total_cash_spent": total_spent,
+            "total_cash_loaned": sum(int(r["final_offer"]) for r in loans),
+            "loans_closed": len(loans),
             "total_delusional_asking": total_asked,
             "average_discount_pct": (
-                round(100.0 * (1.0 - (total_spent / max(1, sum(int(r["asking_price"]) for r in deals_closed)))), 1)
-                if deals_closed
+                round(100.0 * (1.0 - (total_spent / max(1, sum(int(r["asking_price"]) for r in purchases)))), 1)
+                if purchases
                 else 0.0
             ),
             "inventory": [
@@ -394,7 +417,7 @@ class Store:
                     "status": r["status"],
                     "submitted_by": r["submitted_by"],
                 }
-                for r in deals_closed[:50]
+                for r in purchases[:50]
             ],
         }
 
