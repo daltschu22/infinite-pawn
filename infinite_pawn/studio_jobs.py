@@ -32,7 +32,11 @@ def producer_processes() -> list[dict[str, Any]]:
             cmd,
         )
         if match:
-            procs.append({"pid": int(pid_s), "elapsed": etime, "command": match.group(1)})
+            info = {"pid": int(pid_s), "elapsed": etime, "command": match.group(1)}
+            if info["command"] == "produce":
+                target = re.search(r"(?:^|\s)--max(?:=|\s+)(\d+)\b", cmd)
+                info["target"] = int(target.group(1)) if target else 0
+            procs.append(info)
     return procs
 
 

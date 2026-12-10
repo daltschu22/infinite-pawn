@@ -473,7 +473,7 @@
       <div class="section-head">
         <div class="tabs">
           <button class="tab-btn active" data-tab="ready">Watch episodes (<span id="tab-ready-n">0</span>)</button>
-          <button class="tab-btn" data-tab="scripted">Queued Scripts (<span id="tab-scripted-n">0</span>)</button>
+          <button class="tab-btn" data-tab="scripted">Waiting to render (<span id="tab-scripted-n">0</span>)</button>
           <button class="tab-btn" data-tab="rendering">Rendering (<span id="tab-rendering-n">0</span>)</button>
           <button class="tab-btn" data-tab="failed">Failed (<span id="tab-failed-n">0</span>)</button>
         </div>
@@ -556,16 +556,18 @@
 
         document.getElementById("generation").hidden = !Array.isArray(d.batches);
         if (d.batches) {
-          document.getElementById("batch-list").innerHTML = d.batches.map(b => `
-            <div class="batch-row"><strong>${b.requested} episode${b.requested === 1 ? "" : "s"}</strong>
-              · ${esc(b.status)} · ${b.written} scripted · ${b.finished}/${b.requested} finished
+          const cli = d.producer.processes.find(p => p.command === "produce");
+          const external = cli ? `<div class="batch-row">Command-line batch · ${cli.target ? cli.target + " episodes requested" : "continuous production"}</div>` : "";
+          document.getElementById("batch-list").innerHTML = external + d.batches.map(b => `
+            <div class="batch-row"><strong>${b.requested} episode${b.requested === 1 ? "" : "s"} requested</strong>
+              · ${esc(b.status)} · ${b.requested - b.written} still to write · ${b.written} scripted · ${b.finished}/${b.requested} finished
               ${b.status === "failed" ? `<button class="btn" data-retry="${esc(b.id)}">Retry unfinished work</button>
               <div class="err-text">${esc(b.error)}</div>` : ""}
             </div>`).join("");
         }
         const c = d.counts;
-        document.getElementById("kpi-counts").textContent = `${c.ready} ready · ${c.scripted} queued`;
-        document.getElementById("kpi-counts-sub").textContent = `${c.rendering} rendering · ${c.failed} failed`;
+        document.getElementById("kpi-counts").textContent = `${c.ready} ready to watch`;
+        document.getElementById("kpi-counts-sub").textContent = `${c.scripted} written script${c.scripted === 1 ? "" : "s"} waiting to render · ${c.rendering} rendering · ${c.failed} failed`;
         document.getElementById("tab-ready-n").textContent = c.ready;
         document.getElementById("tab-scripted-n").textContent = c.scripted;
         document.getElementById("tab-rendering-n").textContent = c.rendering;
