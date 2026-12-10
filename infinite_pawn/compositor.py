@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 import subprocess
 import textwrap
@@ -36,6 +37,26 @@ def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFo
         if Path(candidate).is_file():
             return ImageFont.truetype(candidate, size=size)
     return ImageFont.load_default()
+
+
+# Keep the voice centered. The source may be mono or a generated stereo room recording.
+_DIALOGUE_INPUT = (
+    "aresample=44100,aformat=channel_layouts=stereo,"
+    "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1,highpass=f=65"
+)
+
+
+def dialogue_filter(clip: Path) -> str:
+    """Measure a cut once and apply fixed gain, preserving dynamics within each line."""
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(clip), "-map", "0:a:0",
+         "-af", _DIALOGUE_INPUT + ",loudnorm=print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True, check=True,
+    )
+    stats, _ = json.JSONDecoder().raw_decode(result.stderr[result.stderr.rindex("{"):])
+    loudness, peak = float(stats["input_i"]), float(stats["input_tp"])
+    gain = min(-17 - loudness, -2 - peak, 9) if math.isfinite(loudness) and math.isfinite(peak) else 0
+    return f"{_DIALOGUE_INPUT},volume={gain:.3f}dB"
 
 
 def probe_duration(video_path: Path) -> float:
@@ -508,13 +529,11 @@ class EpisodeCompositor:
                 "-r",
                 "24",
                 "-c:a",
-                "aac",
+                "alac",
                 "-ar",
                 "44100",
                 "-ac",
                 "2",
-                "-b:a",
-                "192k",
                 "-t",
                 f"{bumper_dur:.3f}",
                 str(bumper_mp4),
@@ -569,13 +588,11 @@ class EpisodeCompositor:
                     "-r",
                     "24",
                     "-c:a",
-                    "aac",
+                    "alac",
                     "-ar",
                     "44100",
                     "-ac",
                     "2",
-                    "-b:a",
-                    "192k",
                     "-t",
                     "3.000",
                     str(fact_card_mp4),
@@ -627,20 +644,17 @@ class EpisodeCompositor:
                 str(bug_png),
             ]
 
-            # Note: FFmpeg loudnorm upsamples internally to 192 kHz, so ALWAYS resample & pad AFTER loudnorm/amix
-            # so every concat segment has identical 44.1 kHz stereo audio matching its exact video duration!
+            # Keep each audio stream the exact length of its picture before concatenation.
             audio_tail = (
                 f"aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
                 f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}"
             )
-            # Gentle broadcast lavalier EQ on generated speech: removes low rumble & neural 3.4kHz metallic/reverb sheen
-            speech_eq = "highpass=f=80,equalizer=f=3400:t=q:w=1.4:g=-2.5,lowpass=f=12000"
+            speech = dialogue_filter(raw_clip) if has_audio else ""
             if sting_path and sting_path.is_file():
                 cmd += ["-i", str(sting_path)]
                 if has_audio:
                     afilter = (
-                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,{speech_eq},"
-                        "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo[speech];"
+                        f"[0:a]{speech}[speech];"
                         "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
                         f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
                     )
@@ -653,8 +667,7 @@ class EpisodeCompositor:
             else:
                 if has_audio:
                     afilter = (
-                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,{speech_eq},"
-                        f"loudnorm=I=-16:TP=-1.5:LRA=11,{audio_tail}[aout]"
+                        f"[0:a]{speech},{audio_tail}[aout]"
                     )
                 else:
                     afilter = f"anullsrc=r=44100:cl=stereo:d={dur:.3f},{audio_tail}[aout]"
@@ -675,13 +688,11 @@ class EpisodeCompositor:
                 "-r",
                 "24",
                 "-c:a",
-                "aac",
+                "alac",
                 "-ar",
                 "44100",
                 "-ac",
                 "2",
-                "-b:a",
-                "192k",
                 "-t",
                 f"{dur:.3f}",
                 str(out_seg),
@@ -700,7 +711,8 @@ class EpisodeCompositor:
         )
         final_mp4 = ep_dir / "episode.mp4"
         assembled_mp4 = comp_dir / "assembled_no_bed.mp4" if bed_candidates else final_mp4
-        # All segments above are already encoded at the output size and frame rate.
+        # Keep lossless cut audio through the music mix. Encode AAC only at delivery.
+        concat_audio = ["-c:a", "copy"] if bed_candidates else ["-c:a", "aac", "-b:a", "256k"]
         subprocess.run(
             [
                 "ffmpeg",
@@ -715,14 +727,7 @@ class EpisodeCompositor:
                 str(concat_list),
                 "-c:v",
                 "copy",
-                "-c:a",
-                "aac",
-                "-ar",
-                "44100",
-                "-ac",
-                "2",
-                "-b:a",
-                "192k",
+                *concat_audio,
                 "-movflags",
                 "+faststart",
                 str(assembled_mp4),
@@ -747,7 +752,7 @@ class EpisodeCompositor:
                 f"volume=0.16,adelay={delay_ms}|{delay_ms},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bed_raw];"
                 "[bed_raw][sc]sidechaincompress=threshold=0.03:ratio=4.5:attack=35:release=380:makeup=1[bed_ducked];"
                 "[dlg][bed_ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-                f"alimiter=limit=0.95,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                f"alimiter=limit=0.95:level=0:latency=1,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
                 f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[aout]"
             )
             subprocess.run(
@@ -777,7 +782,7 @@ class EpisodeCompositor:
                     "-ac",
                     "2",
                     "-b:a",
-                    "192k",
+                    "256k",
                     "-movflags",
                     "+faststart",
                     "-t",

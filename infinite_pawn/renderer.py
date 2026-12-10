@@ -92,15 +92,10 @@ def build_video_prompt(
     is_two_shot: bool = False,
 ) -> str:
     """Build a crisp audio-visual talking prompt for a single broadcast reality-TV shot."""
-    ambient = {
-        "counter_wide": (
-            "Random Las Vegas tourists in casual clothes slowly browse the distant glass display cases softly "
-            "out of focus in the background. Natural busy indoor Las Vegas pawn shop room tone, faint distant "
-            "shopper murmur, no background music."
-        ),
-        "confessional": "Clean indoor lapel-mic reality TV interview audio, quiet room acoustics, no background music.",
-        "parking_lot": "Outdoor Las Vegas parking lot daytime ambience, faint distant street traffic and breeze, no music.",
-    }.get(shot.set_name, "Clean reality TV documentary audio, no music.")
+    background = (
+        "Shoppers browse the distant glass cases, softly out of focus."
+        if shot.set_name == "counter_wide" else ""
+    )
 
     dialogue_clean = shot.dialogue.replace('"', "'").strip()
     trigger_prefix = f"{lora_trigger}, " if lora_trigger else ""
@@ -151,7 +146,9 @@ def build_video_prompt(
         f"{shot.speaker_display} {voice_clause}, immediately saying with zero preamble or mumbling: \"{dialogue_clean}\" "
         f"Smooth natural conversational speech pace with no word repetitions, no nervous giggles, and no static. "
         f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks, natural body gestures. "
-        f"{ambient}"
+        "Isolated, close lavalier microphone on the speaker. Dry centered dialogue, clear consonants and "
+        "natural changes in volume. Quiet background, no music or other voices. "
+        f"{background}"
     )
 
 

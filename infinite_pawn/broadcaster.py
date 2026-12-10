@@ -79,6 +79,16 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     index_m3u8 = tmp_dir / "index.m3u8"
     try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+             "stream=codec_name,profile,channels,sample_rate", "-of", "json", str(mp4_path)],
+            capture_output=True, text=True, check=True,
+        )
+        tracks = json.loads(probe.stdout).get("streams", [])
+        track = tracks[0] if tracks else {}
+        compatible = (track.get("codec_name") == "aac" and track.get("profile") == "LC"
+                      and track.get("channels") == 2 and track.get("sample_rate") == "44100")
+        audio_args = ["-c:a", "copy"] if compatible else ["-c:a", "aac", "-b:a", "256k", "-ar", "44100", "-ac", "2"]
         subprocess.run(
             [
                 "ffmpeg",
@@ -103,14 +113,7 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
                 "48",
                 "-sc_threshold",
                 "0",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-ar",
-                "44100",
-                "-ac",
-                "2",
+                *audio_args,
                 "-f",
                 "hls",
                 "-hls_time",
