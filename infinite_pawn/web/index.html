@@ -4,11 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>besticandois.com — Gold &amp; Aluminum Pawn</title>
-  <meta name="description" content="24/7 broadcast from Gold &amp; Aluminum Pawn in Las Vegas." />
+  <meta name="description" content="24/7 live broadcast from Gold &amp; Aluminum Pawn in Las Vegas." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0..1,0&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
   <header class="app-bar">
@@ -44,22 +46,17 @@
       <div id="tv-empty" class="player-empty hidden">
         <span class="material-symbols-rounded empty-icon" aria-hidden="true">tv_off</span>
         <h2>Channel standing by</h2>
-        <p>Next deal starts shortly.</p>
+        <p>Broadcast starting shortly.</p>
       </div>
     </div>
 
     <section class="now-playing">
       <div class="now-meta">
         <div class="kicker-row">
-          <span id="mode-tag" class="meta-badge live-tag">Live</span>
-          <span id="verdict-pill" class="meta-badge hidden"></span>
+          <span class="meta-badge live-tag">Live</span>
           <span id="up-next-box" class="up-next-inline"></span>
-          <button id="back-live-btn" class="m3-btn m3-btn-filled hidden" type="button">
-            <span class="material-symbols-rounded" aria-hidden="true">sensors</span>
-            <span>Back to live</span>
-          </button>
         </div>
-        <h1 id="now-title" class="watch-title">Waiting for broadcast…</h1>
+        <h1 id="now-title" class="watch-title">Tuning in…</h1>
         <p id="now-sub" class="watch-sub">Gold &amp; Aluminum Pawn · Las Vegas</p>
       </div>
 
@@ -68,24 +65,7 @@
           <span class="metric-label">Asking</span>
           <span id="strip-ask" class="metric-val">$0</span>
         </div>
-        <span class="metric-sep" aria-hidden="true">/</span>
-        <div class="metric">
-          <span class="metric-label">Value</span>
-          <span id="strip-appraised" class="metric-val">—</span>
-        </div>
-        <span class="metric-sep" aria-hidden="true">/</span>
-        <div class="metric metric-accent">
-          <span class="metric-label">Offer</span>
-          <span id="strip-offer" class="metric-val">$0</span>
-        </div>
       </div>
-    </section>
-
-    <section id="archive-section" class="archive-section hidden">
-      <div class="section-head">
-        <h2>Recent episodes</h2>
-      </div>
-      <div id="episode-grid" class="episode-grid"></div>
     </section>
   </main>
 
@@ -93,7 +73,5 @@
     <span>besticandois.com</span>
     <span>Gold &amp; Aluminum Pawn · Las Vegas</span>
   </footer>
-
-  <script src="/static/app.js"></script>
 </body>
 </html>

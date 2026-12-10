@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from .broadcaster import LiveBroadcastChannel
 from .config import Settings, load_show_bible
 from .db import Store
 from .spark_mode import SparkModeClient
@@ -52,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     bible = load_show_bible(cfg.bible_path)
     store = Store(cfg.db_path)
     spark_mode = SparkModeClient(cfg.spark_mode_url)
+    broadcaster = LiveBroadcastChannel(cfg, store)
 
     app = FastAPI(title="Infinite Pawn TV", version="0.1.0")
 
@@ -69,6 +71,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def api_health() -> dict[str, Any]:
         counts = store.count_by_status()
         return {"ok": True, "ready": counts.get("ready", 0), "scripted": counts.get("scripted", 0)}
+
+    @app.get("/api/live")
+    def api_live() -> dict[str, Any]:
+        """Read-only now-playing metadata synchronized to the live HLS broadcast stream."""
+        return broadcaster.now_playing()
+
+    @app.get("/live/stream.m3u8")
+    def live_stream_m3u8() -> PlainTextResponse:
+        """Backend-managed 24/7 live rolling HLS playlist."""
+        playlist = broadcaster.render_m3u8()
+        if playlist is None:
+            raise HTTPException(status_code=503, detail="Broadcast standing by")
+        return PlainTextResponse(
+            playlist,
+            media_type="application/vnd.apple.mpegurl",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+
+    @app.get("/live/seg/{seq}.ts")
+    def live_stream_segment(seq: int) -> FileResponse:
+        """Serve a single active live-window MPEG-TS segment."""
+        seg_path = broadcaster.resolve_segment(seq)
+        if seg_path is None:
+            raise HTTPException(status_code=404, detail="Segment expired or unavailable")
+        return FileResponse(
+            str(seg_path),
+            media_type="video/mp2t",
+            headers={"Cache-Control": "private, max-age=30"},
+        )
 
     @app.get("/api/status")
     def api_status() -> dict[str, Any]:
@@ -213,6 +244,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/episodes/{episode_id}/video")
     def api_episode_video(episode_id: str) -> FileResponse:
+        if not cfg.enable_vod:
+            raise HTTPException(status_code=404, detail="Direct video downloads are disabled")
         ep = store.get_episode(episode_id)
         vpath = _resolve_video(ep) if ep else None
         if not vpath:
