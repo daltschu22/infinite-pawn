@@ -634,11 +634,30 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
 
         hydrated_shots: list[ShotSpec] = []
         introduced_speakers: set[str] = set()
+        customer_only_beats = {
+            "walk_in",
+            "customer_confessional",
+            "customer_story",
+            "customer_counter",
+            "customer_counter_2",
+            "customer_react_confessional",
+            "customer_final",
+            "exit_interview",
+        }
         raw_shots = raw.get("shots") or []
-        for idx, rs in enumerate(raw_shots, start=1):
+        prev_dialogue_norm = ""
+        for rs in raw_shots:
+            dialogue = str(rs.get("dialogue", "")).strip().strip('"')
+            norm_dlg = re.sub(r"\W+", " ", dialogue.lower()).strip()
+            if not norm_dlg or norm_dlg == prev_dialogue_norm:
+                continue
+            prev_dialogue_norm = norm_dlg
+            idx = len(hydrated_shots) + 1
             beat = str(rs.get("beat", "walk_in"))
             cfg = beat_table.get(beat, beat_table["walk_in"])
             speaker = str(rs.get("speaker", "brick")).lower()
+            if beat in customer_only_beats:
+                speaker = "customer"
             if speaker in cast:
                 speaker_display = cast[speaker]["name"]
                 voice_desc = cast[speaker]["voice"]
@@ -657,7 +676,6 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
 
             action = str(rs.get("action", "")).strip()
             camera = str(rs.get("camera", "medium shot, subtle handheld broadcast camera")).strip()
-            dialogue = str(rs.get("dialogue", "")).strip().strip('"')
 
             ref_parts = []
             img_num = 2
@@ -721,7 +739,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             chyron_subtitle = ""
             chyron_badge = ""
             if idx == 1 or beat == "walk_in":
-                chyron_title = item_name.upper()[:54]
+                chyron_title = item_name.upper()
                 chyron_subtitle = f"{customer_name.upper()} • {customer_occ.upper()}"
                 chyron_badge = f"ASKING: {_format_money(asking)}"
                 introduced_speakers.add("customer")
@@ -924,9 +942,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         }
 
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
-                req_payload = dict(payload, temperature=0.82 if attempt == 0 else 0.6)
+                req_payload = dict(payload, temperature=0.82 if attempt == 0 else 0.55)
                 resp = requests.post(
                     f"{self.settings.llm_url}/chat/completions",
                     headers=headers,
