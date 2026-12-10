@@ -150,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     p_tstwr.add_argument("--base-model", default="Qwen/Qwen3-14B")
     p_tstwr.add_argument("--run-name", default="pawn_stars_writer_v1")
 
-    sub.add_parser("gen-music", help="Generate authentic Vegas blues-rock bumper music on Spark with MiniMax Music 3.")
+    music = sub.add_parser("gen-music", help="Generate instrumental opening cues and dialogue beds on Spark.")
+    music.add_argument("--missing-only", action="store_true", help="Keep existing soundtrack recordings.")
     sync = sub.add_parser("sync-coolify", help="Push ready episodes to Coolify and import viewer submissions.")
     sync.add_argument("--pending-only", action="store_true", help="Only publish unacknowledged revisions.")
     sub.add_parser("backup-catalog", help="Save and verify an online SQLite snapshot in the NAS catalog folder.")
@@ -159,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     settings = Settings.from_env()
-    if args.cmd in {"write", "render", "produce", "studio-work"}:
+    if args.cmd in {"write", "render", "produce", "studio-work", "gen-music"}:
         settings.ensure_dirs()
         if args.cmd == "studio-work" and StudioQueue(settings.db_path).pending() is None:
             return 0
@@ -581,10 +582,42 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                 "pulse, subtle gritty low electric guitar rhythm chords, crisp light rimshot and hi-hat drums, cool suspenseful "
                 "appraisal television background music meant to sit under conversation, strictly instrumental, zero vocals, no singing",
             ),
+            (
+                "blues_bumper_music3.wav", 12.0, 307,
+                "Instrumental electric blues-rock TV intro, full band hits the downbeat immediately. "
+                "Deep overdriven electric guitar chord, bass and dry kit. Short confident ending, no vocals.",
+            ),
+            (
+                "bumper_backbeat.wav", 12.0, 711,
+                "Instrumental 1970s American garage soul TV title sting. Immediate punchy downbeat, "
+                "dry kick, fat snare flam, warm round electric bass in unison with a short floor tom fill. "
+                "Two bars, strong button ending. Only bass and acoustic drum kit. No voice, guitar or keys.",
+            ),
+            (
+                "bumper_organ.wav", 12.0, 729,
+                "Short instrumental Southern soul band TV bumper. Start straight on the downbeat with "
+                "a sustained warm Hammond organ chord through a slow Leslie, fat electric bass slide, "
+                "snare backbeat and a tight band stop. Low register, smoky rehearsal room, no guitar or vocals.",
+            ),
+            (
+                "bed_workshop_shuffle.wav", 48.0, 811,
+                "Instrumental small-room blues shuffle, 88 BPM. Brushes on snare, a soft kick, "
+                "warm upright bass walking a sparse repeating figure. Relaxed documentary underscore, "
+                "steady pocket, room for conversation, no solos, piano, guitar or vocals.",
+            ),
+            (
+                "bed_after_hours.wav", 48.0, 839,
+                "Instrumental late-night Memphis soul groove, 82 BPM. Warm sustained Wurlitzer chords, "
+                "round low electric bass, soft cross-stick snare and closed hi-hat. Mellow and curious. "
+                "Even dynamics under spoken dialogue, no melodic lead, guitar or vocals.",
+            ),
         ]
         generated: dict[str, str] = {}
         for fname, secs, seed, caption in tracks:
             out_wav = settings.audio_fx_dir / fname
+            if args.missing_only and out_wav.is_file():
+                continue
+            logging.info("Generating soundtrack cue %s", out_wav.name)
             backend.generate_music(caption, out_wav, lyrics="", seconds=secs, seed=seed)
             generated[fname] = str(out_wav)
         print(json.dumps(generated, indent=2))

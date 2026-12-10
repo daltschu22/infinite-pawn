@@ -437,7 +437,8 @@ def render_history_fact_card(
     return output_path
 
 
-OPENING_GUITARS = ("bumper_rock", "blues_bumper_music3", "blues_bumper", "blues_turnaround")
+OPENING_CUES = ("bumper_rock", "blues_bumper_music3", "bumper_backbeat", "bumper_organ")
+BUMPER_DURATION = 2.6
 
 
 class EpisodeCompositor:
@@ -459,22 +460,12 @@ class EpisodeCompositor:
         fx = ensure_audio_fx(self.settings.audio_fx_dir)
         bumper_rock = self.settings.audio_fx_dir / "bumper_rock.wav"
         trivia_riff = self.settings.audio_fx_dir / "trivia_riff.wav"
-        bumper_audio = fx[self.store.opening_cue(script.episode_id, OPENING_GUITARS)]
-        log.info("[%s] Opening guitar: %s", script.episode_id, bumper_audio.name)
         trivia_audio = (
             trivia_riff
             if trivia_riff.is_file()
             else (bumper_rock if bumper_rock.is_file() else fx["blues_short"])
         )
-        bed_candidates = [
-            p
-            for p in (
-                self.settings.audio_fx_dir / "bed_shop_groove.wav",
-                self.settings.audio_fx_dir / "bed_haggle_tension.wav",
-            )
-            if p.is_file()
-        ]
-        has_real_music = bumper_rock.is_file() or trivia_riff.is_file() or bool(bed_candidates)
+        has_real_music = bumper_rock.is_file() or trivia_riff.is_file() or any(self.settings.audio_fx_dir.glob("bed_*.wav"))
 
         comp_dir = ep_dir / "composed"
         comp_dir.mkdir(parents=True, exist_ok=True)
@@ -485,8 +476,8 @@ class EpisodeCompositor:
         bug_png = comp_dir / "channel_bug.png"
         render_channel_bug(self.bible, width=w, height=h, output_path=bug_png)
 
-        # 1. Opening Vegas bumper card (2.6s with punchy modern blues-rock guitar riff)
-        bumper_dur = 2.6
+        # The dry title has silent audio. Every cut uses 24-bit ALAC so they can be concatenated losslessly.
+        bumper_dur = BUMPER_DURATION
         item_ref = ep_dir / "refs" / "item.png"
         bumper_png = comp_dir / "bumper.png"
         render_bumper_card(script, self.bible, item_image=item_ref, width=w, height=h, output_path=bumper_png)
@@ -509,14 +500,11 @@ class EpisodeCompositor:
                 f"{bumper_dur:.1f}",
                 "-i",
                 str(bug_png),
-                "-i",
-                str(bumper_audio),
+                "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
                 "-filter_complex",
                 f"[0:v]scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st={bumper_dur - 0.25:.2f}:d=0.25[base];"
                 f"[1:v]format=rgba[bug];[base][bug]overlay=0:0:shortest=1,format=yuv420p[vout];"
-                f"[2:a]atrim=0:{bumper_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.05,"
-                f"afade=t=out:st={bumper_dur - 0.35:.2f}:d=0.35,aresample=44100,"
-                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur={bumper_dur:.3f},atrim=0:{bumper_dur:.3f}[aout]",
+                f"[2:a]atrim=duration={bumper_dur}[aout]",
                 "-map",
                 "[vout]",
                 "-map",
@@ -531,6 +519,8 @@ class EpisodeCompositor:
                 "24",
                 "-c:a",
                 "alac",
+                "-sample_fmt",
+                "s32p",
                 "-ar",
                 "44100",
                 "-ac",
@@ -590,6 +580,8 @@ class EpisodeCompositor:
                     "24",
                     "-c:a",
                     "alac",
+                    "-sample_fmt",
+                    "s32p",
                     "-ar",
                     "44100",
                     "-ac",
@@ -690,6 +682,8 @@ class EpisodeCompositor:
                 "24",
                 "-c:a",
                 "alac",
+                "-sample_fmt",
+                "s32p",
                 "-ar",
                 "44100",
                 "-ac",
@@ -711,9 +705,7 @@ class EpisodeCompositor:
             encoding="utf-8",
         )
         final_mp4 = ep_dir / "episode.mp4"
-        assembled_mp4 = comp_dir / "assembled_no_bed.mp4" if bed_candidates else final_mp4
-        # Keep lossless cut audio through the music mix. Encode AAC only at delivery.
-        concat_audio = ["-c:a", "copy"] if bed_candidates else ["-c:a", "aac", "-b:a", "256k"]
+        assembled_mp4 = comp_dir / "assembled_no_bed.mp4"
         subprocess.run(
             [
                 "ffmpeg",
@@ -728,7 +720,8 @@ class EpisodeCompositor:
                 str(concat_list),
                 "-c:v",
                 "copy",
-                *concat_audio,
+                "-c:a",
+                "copy",
                 "-movflags",
                 "+faststart",
                 str(assembled_mp4),
@@ -736,70 +729,7 @@ class EpisodeCompositor:
             check=True,
         )
 
-        # 3b. Mix continuous broadcast-ducked reality-TV background music underscore under dialogue
-        if bed_candidates:
-            bed_idx = sum(ord(ch) for ch in script.episode_id) % len(bed_candidates)
-            bed_wav = bed_candidates[bed_idx]
-            total_dur = max(3.0, probe_duration(assembled_mp4))
-            bed_dur = max(0.5, total_dur - bumper_dur)
-            delay_ms = int(round(bumper_dur * 1000))
-            fade_out_st = max(0.2, bed_dur - 1.2)
-            # Sidechain-duck the instrumental blues-rock groove cleanly underneath the dialogue track
-            # so it breathes naturally between lines just like History Channel broadcast sound design!
-            bed_filter = (
-                "[0:a]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asplit=2[dlg][sc];"
-                f"[1:a]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
-                f"atrim=0:{bed_dur:.3f},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out_st:.3f}:d=1.2,"
-                f"volume=0.16,adelay={delay_ms}|{delay_ms},apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[bed_raw];"
-                "[bed_raw][sc]sidechaincompress=threshold=0.03:ratio=4.5:attack=35:release=380:makeup=1[bed_ducked];"
-                "[dlg][bed_ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-                f"alimiter=limit=0.95:level=0:latency=1,aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
-                f"apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f}[aout]"
-            )
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-y",
-                    "-i",
-                    str(assembled_mp4),
-                    "-stream_loop",
-                    "-1",
-                    "-i",
-                    str(bed_wav),
-                    "-filter_complex",
-                    bed_filter,
-                    "-map",
-                    "0:v",
-                    "-map",
-                    "[aout]",
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "aac",
-                    "-ar",
-                    "44100",
-                    "-ac",
-                    "2",
-                    "-b:a",
-                    "256k",
-                    "-movflags",
-                    "+faststart",
-                    "-t",
-                    f"{total_dur:.3f}",
-                    str(final_mp4),
-                ],
-                check=True,
-            )
-
-        # Verify output video and audio stream durations match (catches dropped/truncated audio tracks!)
-        v_dur, a_dur = probe_stream_durations(final_mp4)
-        if v_dur <= 1.0 or a_dur <= 1.0 or abs(v_dur - a_dur) > 0.6:
-            raise RuntimeError(
-                f"Composed episode {final_mp4} failed A/V integrity check: "
-                f"video={v_dur:.2f}s vs audio={a_dur:.2f}s"
-            )
+        v_dur, a_dur = self.mix_episode_music(script, comp_dir, final_mp4)
 
         # 4. Crisp thumbnail (use bumper or first shot keyframe)
         thumb_jpg = ep_dir / "thumbnail.jpg"
@@ -808,3 +738,68 @@ class EpisodeCompositor:
         total_dur = max(v_dur, a_dur)
         log.info("[%s] Composed broadcast episode: %s (v=%.2fs, a=%.2fs)", script.episode_id, final_mp4, v_dur, a_dur)
         return final_mp4, thumb_jpg, total_dur
+
+    def mix_episode_music(self, script: EpisodeScript, comp_dir: Path, output: Path) -> tuple[float, float]:
+        """Score a dry assembly, including older assemblies that already contain an opening sting."""
+        directory = self.settings.audio_fx_dir
+        openings = tuple(cue for cue in OPENING_CUES if (directory / f"{cue}.wav").is_file())
+        if not openings:
+            ensure_audio_fx(directory)
+            openings = ("drum_pickup",)
+        opening = self.store.opening_cue(script.episode_id, openings)
+        pool = tuple(sorted(p.stem for p in directory.glob("bed_*.wav") if p.is_file()))
+        beds = self.store.background_cues(script.episode_id, pool)
+        log.info("[%s] Opening: %s; background: %s", script.episode_id, opening, " → ".join(beds) or "none")
+
+        dry = comp_dir / "assembled_no_bed.mp4"
+        total = probe_duration(dry)
+        intro = BUMPER_DURATION
+        body = total - intro
+        if body <= 0:
+            raise ValueError(f"Missing episode body in {dry}")
+        args = ["ffmpeg", "-v", "error", "-xerror", "-y", "-i", str(dry), "-i", str(directory / f"{opening}.wav")]
+        fmt = "aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+        filters = [
+            f"[1:a]atrim=duration={intro},loudnorm=I=-16:TP=-1.5:LRA=9,{fmt},apad,atrim=duration={intro},"
+            f"afade=t=in:d=0.03,afade=t=out:st={intro - 0.35}:d=0.35[theme]",
+            f"[0:a]{fmt},atrim=start={intro},asetpts=PTS-STARTPTS[body]",
+        ]
+        body_label = "[body]"
+        if beds:
+            for cue in beds:
+                args.extend(["-stream_loop", "-1", "-i", str(directory / f"{cue}.wav")])
+            bed_label = "[2:a]"
+            if len(beds) == 2:
+                # Start the new groove as the show returns from its mid-deal fact card.
+                middle = max(2, len(script.shots) // 2)
+                cuts = [comp_dir / f"{shot.index:02d}_{shot.beat}.mp4" for shot in script.shots[:middle]]
+                card = comp_dir / "03b_fact_card.mp4"
+                if script.history_facts and card.is_file():
+                    cuts.append(card)
+                transition = sum(probe_duration(p) for p in cuts) if cuts and all(p.is_file() for p in cuts) else body / 2
+                overlap = min(1.0, body / 4)
+                if not overlap <= transition <= body - overlap:
+                    transition = body / 2
+                filters.extend([
+                    f"[2:a]{fmt},atrim=duration={transition + overlap / 2:.6f}[first]",
+                    f"[3:a]{fmt},atrim=duration={body - transition + overlap / 2:.6f}[second]",
+                    f"[first][second]acrossfade=d={overlap:.6f}[beds]",
+                ])
+                bed_label = "[beds]"
+            filters.extend([
+                f"{bed_label}{fmt},atrim=duration={body:.6f},afade=t=in:d=0.6,"
+                f"afade=t=out:st={max(0, body - 1.2):.6f}:d=1.2,volume=0.16[score]",
+                "[body]asplit=2[dialogue][sidechain]",
+                "[score][sidechain]sidechaincompress=threshold=0.03:ratio=4.5:attack=35:release=380[ducked]",
+                "[dialogue][ducked]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]",
+            ])
+            body_label = "[mix]"
+        filters.append(f"[theme]{body_label}concat=n=2:v=0:a=1,alimiter=limit=0.95:level=0:latency=1,"
+                       f"{fmt},apad,atrim=duration={total:.6f}[aout]")
+        subprocess.run(args + ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[aout]",
+                               "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "256k",
+                               "-movflags", "+faststart", str(output)], check=True)
+        video, audio = probe_stream_durations(output)
+        if min(video, audio) <= 1 or abs(video - audio) > 0.6 or abs(audio - total) > 0.6:
+            raise RuntimeError(f"Soundtrack duration mismatch for {output}: video={video}, audio={audio}, source={total}")
+        return video, audio

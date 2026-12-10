@@ -73,6 +73,12 @@ class Store:
                     cue TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS episode_beds (
+                    episode_id TEXT PRIMARY KEY,
+                    first_cue TEXT NOT NULL,
+                    second_cue TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS submissions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     item_name TEXT NOT NULL,
@@ -106,17 +112,47 @@ class Store:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             assigned = conn.execute("SELECT cue FROM episode_openings WHERE episode_id = ?", (episode_id,)).fetchone()
-            if assigned:
+            if assigned and assigned["cue"] in cues:
                 return assigned["cue"]
             previous = conn.execute("""
                 SELECT o.cue FROM episode_openings o LEFT JOIN episodes e USING (episode_id)
-                WHERE e.status IS NULL OR e.status != 'failed'
+                WHERE o.episode_id != ? AND (e.status IS NULL OR e.status != 'failed')
                 ORDER BY o.rowid DESC LIMIT 1
-            """).fetchone()
+            """, (episode_id,)).fetchone()
             choices = [cue for cue in cues if previous is None or cue != previous["cue"]]
-            cue = random.choice(choices)
-            conn.execute("INSERT INTO episode_openings (episode_id, cue) VALUES (?, ?)", (episode_id, cue))
+            cue = random.choice(choices or cues)
+            conn.execute("""INSERT INTO episode_openings (episode_id, cue) VALUES (?, ?)
+                            ON CONFLICT(episode_id) DO UPDATE SET cue=excluded.cue""", (episode_id, cue))
             return cue
+
+    def background_cues(self, episode_id: str, cues: tuple[str, ...]) -> tuple[str, ...]:
+        """Reserve the walk-in and negotiation beds. Retries reuse the same pair."""
+        if not cues:
+            return ()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            saved = conn.execute("SELECT first_cue, second_cue FROM episode_beds WHERE episode_id=?",
+                                 (episode_id,)).fetchone()
+            if saved and all(cue in cues for cue in saved) and (len(cues) == 1 or saved[0] != saved[1]):
+                return tuple(dict.fromkeys(saved))
+            history = conn.execute("""SELECT first_cue, second_cue FROM episode_beds
+                                      WHERE episode_id != ? ORDER BY rowid DESC""", (episode_id,)).fetchall()
+            # Draw each walk-in bed once per shuffled round. Avoid repeating the last
+            # episode's opening across rounds and its closing bed when there is a choice.
+            starts = [row[0] for row in history if row[0] in cues]
+            used = set(starts[:len(starts) % len(cues)])
+            choices = [cue for cue in cues if cue not in used]
+            if starts and len(choices) > 1 and starts[0] in choices:
+                choices.remove(starts[0])
+            if history and len(choices) > 1 and history[0][1] in choices:
+                choices.remove(history[0][1])
+            first = random.choice(choices)
+            others = [cue for cue in cues if cue != first]
+            second = random.choice(others) if others else first
+            conn.execute("""INSERT INTO episode_beds VALUES (?, ?, ?) ON CONFLICT(episode_id)
+                            DO UPDATE SET first_cue=excluded.first_cue, second_cue=excluded.second_cue""",
+                         (episode_id, first, second))
+            return (first, second) if first != second else (first,)
 
     def save_script(self, script: EpisodeScript, *, studio_batch_id: str | None = None) -> EpisodeRecord:
         now = _utc_now()

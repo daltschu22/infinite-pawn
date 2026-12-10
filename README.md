@@ -84,12 +84,14 @@ infinite-pawn extract-refs "/path/to/Pawn Stars" --per-speaker 4
 # 2. Auto-select the cleanest on-camera face portrait per character using Qwen4 Vision
 infinite-pawn verify-refs
 
-# 3. Generate authentic Las Vegas blues-rock bumper music with MiniMax Music 3
-infinite-pawn gen-music
+# 3. Fill in the four instrumental theme cues and background music on Spark
+infinite-pawn gen-music --missing-only
 
 # 4. Run a 1-shot smoke test (Drama 3 voice clone -> Ref2VA Turbo lip-sync)
 infinite-pawn test-shot --speaker chumbo --line "Wait a second, this Apollo slide rule went to the moon? Best I can do is twenty bucks."
 ```
+
+The producer shuffles the walk-in beds, then crossfades to a different groove near the middle of the deal. It saves both choices so a retry uses the same music. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
 ### 4. Train a Custom MiniMax H3 Joint Video+Audio (`t2va`) LoRA (Optional, Recommended)
 
