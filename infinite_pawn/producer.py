@@ -16,6 +16,7 @@ from .config import Settings
 from .db import Store
 from .media_library import archive_episode, render_workspace
 from .models import EpisodeScript
+from .render_timing import clip_save_times, mark_render_start, shot_pace
 from .renderer import EpisodeRenderer
 from .spark_mode import SparkModeClient
 from .writer import EpisodeWriter
@@ -112,22 +113,27 @@ class EndlessProducer:
             raise RuntimeError(f"Published episode is unavailable at {active}")
         if not published:
             self.store.set_episode_status(episode_id, "rendering")
-        t_start = time.monotonic()
         try:
             with render_workspace(active, published=published, reuse=skip_existing) as work:
+                started = time.time() if published else mark_render_start(work)
                 ep_dir, clips = self.renderer.render_episode_assets(script, skip_existing=skip_existing, episode_dir=work)
+                render_sec = max(0.0, time.time() - started)
                 t_after_render = time.monotonic()
+                saved = clip_save_times(work) if not published else []
                 video, thumb, dur = self.compositor.compose_episode(script, ep_dir, clips)
             final_mp4, thumb_jpg = active / video.name, active / thumb.name
-            t_done = time.monotonic()
+            compose_sec = time.monotonic() - t_after_render
             timing = {
                 "episode_id": episode_id,
                 "title": script.title,
                 "shots": len(script.shots),
                 "duration_sec": round(dur, 2),
-                "render_sec": round(t_after_render - t_start, 1),
-                "compose_sec": round(t_done - t_after_render, 1),
-                "total_sec": round(t_done - t_start, 1),
+                "render_sec": round(render_sec, 1),
+                "compose_sec": round(compose_sec, 1),
+                "total_sec": round(render_sec + compose_sec, 1),
+                "first_clip_sec": round(saved[0] - started, 1) if saved else None,
+                "shot_sec": shot_pace(saved),
+                "rebuild": published,
                 "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
             log.info(

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import logging
 from pathlib import Path
 import re
 import shutil
 from statistics import median
-import subprocess
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from .config import Settings, load_show_bible
 from .db import Store
+from .render_timing import clip_save_times, render_started_at, shot_pace
 from .spark_mode import SparkModeClient
 from .studio_jobs import StudioQueue, producer_processes
 
@@ -123,7 +124,16 @@ def _dir_size_bytes(path: Path) -> int:
     return total
 
 
-def _read_timings(path: Path) -> list[dict[str, Any]]:
+@lru_cache(maxsize=32)
+def _legacy_clip_times(directory: Path, shots: int) -> tuple[float | None, tuple[float, ...]]:
+    saved = clip_save_times(directory)
+    if not saved or len(saved) != shots:
+        # Do not cache an unavailable archive or a workspace mid-transfer.
+        raise FileNotFoundError(directory)
+    return render_started_at(directory), tuple(saved)
+
+
+def _read_timings(path: Path, episodes_dir: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     rows: list[dict[str, Any]] = []
@@ -138,45 +148,60 @@ def _read_timings(path: Path) -> list[dict[str, Any]]:
                 continue
     except OSError:
         return []
-    return list(reversed(rows))
+    seen = set()
+    for row in rows:
+        ep_id = row["episode_id"]
+        if ep_id in seen:
+            row.setdefault("rebuild", True)
+        seen.add(ep_id)
+
+    recent = list(reversed(rows[-25:]))
+    for row in recent:
+        if "shot_sec" in row or row.get("rebuild"):
+            continue
+        try:
+            started, saved = _legacy_clip_times(episodes_dir / row["episode_id"], row["shots"])
+        except OSError:
+            continue
+        if saved[-1] > datetime.fromisoformat(row["finished_at"]).timestamp() + 1:
+            continue
+        row["shot_sec"] = shot_pace(saved)
+        if started is not None and started <= saved[0]:
+            row["first_clip_sec"] = saved[0] - started
+            # An older worker measured only its final attempt. Completed clips span all attempts.
+            if saved[-1] - started > row["render_sec"] + 1:
+                row["render_sec"] = round(saved[-1] - started, 1)
+                row["total_sec"] = round(row["render_sec"] + row["compose_sec"], 1)
+    return recent
 
 
 def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]]) -> dict[str, Any]:
-    # The renderer creates this workspace when it starts, after script writing.
-    # Its birth time survives worker restarts and later writes to the directory.
-    started = None
-    if ep_dir.is_dir():
-        try:
-            birth = subprocess.run(["stat", "-L", "-c", "%W", "--", str(ep_dir)],
-                                   capture_output=True, text=True, check=True)
-            started = int(birth.stdout) or None
-        except (OSError, ValueError, subprocess.CalledProcessError):
-            pass
+    started = render_started_at(ep_dir)
+    saved = clip_save_times(ep_dir)
+    recent = [row for row in timings if not row.get("rebuild")][:5]
 
-    saved = []
-    for clip in (ep_dir / "clips").glob("shot_*.mp4"):
-        try:
-            saved.append(clip.stat().st_mtime)
-        except FileNotFoundError:
-            continue
-    saved.sort()
+    def recent_median(field: str) -> float | None:
+        samples = [row[field] for row in recent if (row.get(field) or 0) > 0]
+        return median(samples[:3]) if samples else None
+
+    historical_pace = recent_median("shot_sec")
+    live_pace = shot_pace(saved[-6:])
+    pace = live_pace if len(saved) >= 4 and live_pace else historical_pace or live_pace
+    compose = recent_median("compose_sec")
     finish = None
-    recent = [row for row in timings[:5] if row.get("shots", 0) > 0 and row.get("render_sec", 0) > 0]
-    compose_times = [row["compose_sec"] for row in recent if row.get("compose_sec", 0) > 0]
-    compose = median(compose_times) if compose_times else 0
-    if shot_total and saved:
-        remaining = max(0, shot_total - len(saved))
-        # Consecutive saves measure warm shot time without charging setup to every shot.
-        intervals = [b - a for a, b in zip(saved, saved[1:]) if b > a]
-        if not remaining:
-            if compose:
-                finish = saved[-1] + compose
-        elif intervals:
-            finish = saved[-1] + remaining * median(intervals[-5:]) + compose
-        elif recent:
-            finish = saved[-1] + remaining * recent[0]["render_sec"] / recent[0]["shots"] + compose
-    elif shot_total and started and recent:
-        finish = started + shot_total * recent[0]["render_sec"] / recent[0]["shots"] + compose
+    remaining = max(0, shot_total - len(saved))
+    if shot_total and not remaining and compose:
+        finish = saved[-1] + compose
+    elif remaining and pace:
+        # An overdue shot can use up its own allowance, never the time for later shots.
+        first_clip = recent_median("first_clip_sec")
+        next_save = None
+        if saved:
+            next_save = saved[-1] + pace
+        elif started and first_clip:
+            next_save = started + first_clip
+        if next_save is not None:
+            finish = max(time.time(), next_save) + (remaining - 1) * pace + (compose or 0)
     return {"clips_done": len(saved), "started_at": started, "estimated_finish_at": finish}
 
 
@@ -318,7 +343,7 @@ def create_studio_app(
         log_lines = _read_log_tail(log_path, max_lines=60)
         activity = _parse_active_activity(log_lines, running=bool(procs))
 
-        timings = _read_timings(cfg.data_dir / "render_timings.jsonl")
+        timings = _read_timings(cfg.data_dir / "render_timings.jsonl", cfg.episodes_dir)
         rendering_eps = store.list_episodes(status="rendering", limit=3)
         active_ep = None
         if rendering_eps:
@@ -345,11 +370,10 @@ def create_studio_app(
         except Exception as exc:
             spark = {"configured": True, "mode": "unreachable", "error": str(exc)}
 
-        recent_totals = [float(t["total_sec"]) for t in timings[:5] if t.get("total_sec")]
+        recent_totals = [float(t["total_sec"]) for t in timings if t.get("total_sec") and not t.get("rebuild")][:5]
         latest_sec = recent_totals[0] if recent_totals else 0.0
         avg_sec = (sum(recent_totals) / len(recent_totals)) if recent_totals else 0.0
-        # Use latest warm-ComfyUI timing when available for realistic ETA
-        eta_per_ep_sec = latest_sec if latest_sec > 0 else 2040.0
+        eta_per_ep_sec = median(recent_totals[:3]) if recent_totals else 2040.0
         to_write = sum(b["unwritten"] for b in (batches or []) if b["status"] in ("queued", "running"))
         queued_total = to_write + counts.get("scripted", 0) + counts.get("rendering", 0)
 
