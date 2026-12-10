@@ -83,6 +83,8 @@ class Settings:
     bible_path: Path = field(default_factory=_default_bible_path)
     web_dir: Path = field(default_factory=_default_web_dir)
 
+    library_dir: Path | None = None
+
     # LLM writer
     llm_url: str = "http://localhost:8000/v1"
     llm_model: str = "spark"
@@ -173,6 +175,7 @@ class Settings:
 
         return cls(
             data_dir=data_dir,
+            library_dir=Path(os.environ["PAWN_LIBRARY_DIR"]) if os.environ.get("PAWN_LIBRARY_DIR") else None,
             bible_path=bible_path,
             llm_url=os.environ.get("PAWN_LLM_URL", "http://localhost:8000/v1").rstrip("/"),
             llm_model=os.environ.get("PAWN_LLM_MODEL", "spark"),

@@ -14,6 +14,7 @@ from .backends import create_backend
 from .compositor import EpisodeCompositor
 from .config import Settings
 from .db import Store
+from .media_library import archive_episode
 from .models import EpisodeScript
 from .renderer import EpisodeRenderer
 from .spark_mode import SparkModeClient
@@ -137,6 +138,8 @@ class EndlessProducer:
                     fh.write(json.dumps(timing) + "\n")
             except OSError:
                 pass
+            if self.settings.library_dir is not None:
+                archive_episode(ep_dir, self.settings.library_dir)
             self.store.set_episode_status(
                 episode_id,
                 "ready",

@@ -20,6 +20,7 @@ from .dataset import (
     verify_cast_refs_with_vlm,
 )
 from .db import Store
+from .media_library import archive_episode
 from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
 from .script_corpus import build_structured_writer_sft, extract_script_corpus
@@ -75,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     p_studio.add_argument("--public-url", default="https://besticandois.com", help="Public broadcast URL for the live status card (empty for local data only).")
 
     p_studio.add_argument("--control-origin", default="", help="Exact local browser origin allowed to queue batches.")
+    sub.add_parser("archive-ready", help="Verify and move finished episode directories to the configured library.")
     sub.add_parser("studio-work", help="Process the next queued Studio batch when the producer is idle.")
 
     p_sub = sub.add_parser("submit", help="Queue a custom 'Bring Your Own Junk' item.")
@@ -178,6 +180,14 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
     settings.ensure_dirs()
     bible = load_show_bible(settings.bible_path)
     store = Store(settings.db_path)
+
+    if args.cmd == "archive-ready":
+        if settings.library_dir is None:
+            raise ValueError("Set PAWN_LIBRARY_DIR to an existing archive directory")
+        for ep in store.list_ready_episodes_chronological():
+            archive_episode(settings.episodes_dir / ep.episode_id, settings.library_dir)
+            print(f"{ep.title}: {settings.library_dir / ep.episode_id}")
+        return 0
 
     if args.cmd == "studio-work":
         StudioQueue(settings.db_path).process(EndlessProducer(settings, bible, store))

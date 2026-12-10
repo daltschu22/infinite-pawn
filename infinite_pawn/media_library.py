@@ -1,0 +1,42 @@
+"""Publish a completed episode directory and keep existing catalog paths valid."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def archive_episode(source: Path, library: Path) -> None:
+    destination = library / source.name
+    if not library.is_absolute() or not library.is_dir():
+        raise RuntimeError(f"Episode library is unavailable: {library}")
+    if source.is_symlink():
+        if source.resolve(strict=True) == destination and (destination / "episode.mp4").is_file():
+            return
+        raise RuntimeError(f"Unexpected episode link: {source}")
+    if library.resolve().is_relative_to(source.resolve()) or source.resolve().is_relative_to(library.resolve()):
+        raise ValueError("Working episodes and the archive must be separate directories")
+    if not (source / "episode.mp4").is_file():
+        raise RuntimeError(f"Missing completed video in {source}")
+
+    # A failed or interrupted transfer leaves the complete working copy in place.
+    with tempfile.TemporaryDirectory(prefix=".incoming-", dir=library) as stage:
+        candidate = destination
+        if not destination.exists():
+            candidate = Path(stage) / source.name
+            candidate.mkdir()
+            subprocess.run(["rsync", "-rlt", "--", f"{source}/", f"{candidate}/"], check=True)
+        # Dry run compares checksums, links, timestamps, and unexpected files in the destination.
+        check = subprocess.run(
+            ["rsync", "--dry-run", "--delete", "--checksum", "--itemize-changes", "-rlt", "--",
+             f"{source}/", f"{candidate}/"], capture_output=True, text=True, check=True,
+        )
+        if check.stdout.strip():
+            raise RuntimeError(f"Archive verification failed for {source.name}; working copy retained")
+        if candidate != destination:
+            candidate.rename(destination)
+    # Exchange the directory for a link atomically on Scratch. Open readers keep their inodes.
+    # Only the verified local duplicate moves into the temporary directory for removal.
+    with tempfile.TemporaryDirectory(prefix=".archived-", dir=source.parent) as holder:
+        link = Path(holder) / "library"
+        link.symlink_to(destination, target_is_directory=True)
+        subprocess.run(["mv", "--exchange", "--no-copy", "-T", "--", str(link), str(source)], check=True)

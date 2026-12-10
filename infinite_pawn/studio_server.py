@@ -207,10 +207,22 @@ def create_studio_app(
         now = time.time()
         if now - storage_cache["ts"] < 30.0 and storage_cache["data"]:
             return storage_cache["data"]
-        du = shutil.disk_usage(cfg.data_dir)
-        ep_bytes = _dir_size_bytes(cfg.episodes_dir)
+        storage_root = cfg.library_dir or cfg.data_dir
+        if cfg.library_dir and not cfg.library_dir.is_dir():
+            return {"library_dir": str(cfg.library_dir), "unavailable": True}
+        du = shutil.disk_usage(storage_root)
+        if cfg.library_dir:
+            ep_bytes = 0
+            for ep in store.list_ready_episodes_chronological():
+                try:
+                    ep_bytes += (cfg.library_dir / ep.episode_id / "episode.mp4").stat().st_size
+                except FileNotFoundError:
+                    continue
+        else:
+            ep_bytes = _dir_size_bytes(cfg.episodes_dir)
         data = {
             "episodes_bytes": ep_bytes,
+            "library_dir": str(cfg.library_dir or ""),
             "disk_total_bytes": du.total,
             "disk_used_bytes": du.used,
             "disk_free_bytes": du.free,

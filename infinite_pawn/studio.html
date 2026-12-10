@@ -417,7 +417,7 @@
         <div id="kpi-live-sub" class="kpi-sub">Checking catalog…</div>
       </div>
       <div class="card">
-        <div class="card-label"><span>Local Storage (scratch)</span></div>
+        <div class="card-label"><span id="storage-label">Episode storage</span></div>
         <div id="kpi-storage" class="kpi-value">—</div>
         <div id="kpi-storage-sub" class="kpi-sub">Episodes directory & disk free</div>
       </div>
@@ -593,8 +593,9 @@
         }
 
         const st = d.storage || {};
-        document.getElementById("kpi-storage").textContent = fmtBytes(st.episodes_bytes);
-        document.getElementById("kpi-storage-sub").textContent = `${fmtBytes(st.disk_free_bytes)} free of ${fmtBytes(st.disk_total_bytes)}`;
+        document.getElementById("storage-label").textContent = st.library_dir ? "NAS · finished video" : "Local episode storage";
+        document.getElementById("kpi-storage").textContent = st.unavailable ? "Unavailable" : fmtBytes(st.episodes_bytes);
+        document.getElementById("kpi-storage-sub").textContent = st.unavailable ? st.library_dir : `${fmtBytes(st.disk_free_bytes)} free · ${st.library_dir || st.data_dir}`;
 
         const cfg = d.config || {};
         document.getElementById("config-chips").innerHTML = [
