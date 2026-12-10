@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -29,15 +31,15 @@ class Store:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        if self.read_only:
-            conn = sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
-        else:
-            conn = sqlite3.connect(str(self.db_path), timeout=30)
-            conn.execute("PRAGMA journal_mode=WAL;")
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        target = self.db_path.resolve().as_uri() + "?mode=ro" if self.read_only else self.db_path
+        with closing(sqlite3.connect(target, uri=self.read_only, timeout=30)) as conn, conn:
+            if not self.read_only:
+                conn.execute("PRAGMA journal_mode=WAL;")
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -227,9 +229,7 @@ class Store:
 
     def claim_next_scripted_episode(self) -> EpisodeRecord | None:
         """Atomically claim the next scripted episode by marking it 'rendering' in one transaction."""
-        conn = self._connect()
-        try:
-            conn.isolation_level = None
+        with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 """
@@ -240,37 +240,24 @@ class Store:
                 """
             ).fetchone()
             if not row:
-                conn.execute("COMMIT")
                 return None
             ep_id = row["episode_id"]
             conn.execute("UPDATE episodes SET status = 'rendering', error = '' WHERE episode_id = ?", (ep_id,))
             claimed = conn.execute("SELECT * FROM episodes WHERE episode_id = ?", (ep_id,)).fetchone()
-            conn.execute("COMMIT")
             return self._row_to_episode(claimed) if claimed else None
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
-        finally:
-            conn.close()
 
     def advance_channel_state(self, now: float) -> tuple[EpisodeRecord | None, float, EpisodeRecord | None, int]:
         """Advance and return monotonic live TV clock (current_ep, offset_sec, up_next_ep, playlist_count).
 
         Adding new ready episodes appends them cleanly to the rotation without jumping the currently airing episode!
         """
-        conn = self._connect()
-        try:
-            conn.isolation_level = None
+        with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 "SELECT * FROM episodes WHERE status = 'ready' AND video_path != '' ORDER BY created_at ASC"
             ).fetchall()
             ready = [self._row_to_episode(r) for r in rows]
             if not ready:
-                conn.execute("COMMIT")
                 return None, 0.0, None, 0
 
             idx_by_id = {ep.episode_id: i for i, ep in enumerate(ready)}
@@ -313,16 +300,7 @@ class Store:
                 """,
                 (cur.episode_id, started_at),
             )
-            conn.execute("COMMIT")
             return cur, offset, nxt, len(ready)
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
-        finally:
-            conn.close()
 
     def publication_status(self) -> dict[str, dict]:
         with self._connect() as conn:
