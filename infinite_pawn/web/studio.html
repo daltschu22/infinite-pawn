@@ -1,0 +1,715 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Infinite Pawn Studio — Local Render & Queue Monitor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0..1,0&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #111318;
+      --surface: #191c22;
+      --surface-2: #22262f;
+      --border: #2e333f;
+      --text: #e4e7ee;
+      --muted: #9aa3b2;
+      --accent: #f0b429;
+      --green: #4ade80;
+      --blue: #60a5fa;
+      --red: #f87171;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Roboto", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(17, 19, 24, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .header-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+      letter-spacing: -0.01em;
+    }
+    .brand .tag {
+      font-size: 11px;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #2b2416;
+      color: var(--accent);
+      border: 1px solid rgba(240, 180, 41, 0.35);
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(74, 222, 128, 0.5); }
+    .dot.warn { background: var(--accent); box-shadow: 0 0 8px rgba(240, 180, 41, 0.5); }
+    .dot.err { background: var(--red); }
+    a.ext-link {
+      color: var(--blue);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    a.ext-link:hover { text-decoration: underline; }
+    main {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px;
+      display: grid;
+      gap: 18px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .card-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kpi-value {
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .kpi-sub {
+      margin-top: 4px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .progress-wrap {
+      margin-top: 10px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      height: 8px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 0.35s ease;
+    }
+    .log-box {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11.5px;
+      line-height: 1.5;
+      background: #0b0d11;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 310px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #c7d0df;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: "JetBrains Mono", monospace; font-size: 12px; }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #2b2416;
+      color: var(--accent);
+      border-color: rgba(240, 180, 41, 0.45);
+    }
+    .search-input {
+      background: #0f1116;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 6px 10px;
+      font-size: 13px;
+      min-width: 220px;
+    }
+    .ep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      gap: 12px;
+    }
+    .ep-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .ep-thumb {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      background: #0c0e13;
+      display: block;
+    }
+    .ep-body {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .ep-title { font-weight: 700; font-size: 14px; }
+    .ep-item { font-size: 12.5px; color: var(--muted); }
+    .ep-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .chip {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .chip.deal { color: var(--green); border-color: rgba(74, 222, 128, 0.3); }
+    .chip.walk { color: var(--red); border-color: rgba(248, 113, 113, 0.3); }
+    .ep-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 8px;
+    }
+    .btn {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn.primary {
+      background: var(--accent);
+      color: #16130b;
+      border-color: var(--accent);
+    }
+    .btn.primary:hover { filter: brightness(1.05); color: #16130b; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 7, 10, 0.8);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      max-width: 920px;
+      width: 100%;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-body {
+      padding: 16px 18px;
+      overflow: auto;
+    }
+    video.preview-player {
+      width: 100%;
+      border-radius: 8px;
+      background: #000;
+      margin-bottom: 14px;
+    }
+    .shot-row {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .shot-row:last-child { border-bottom: none; }
+    .shot-speaker {
+      font-weight: 700;
+      color: var(--accent);
+      margin-right: 6px;
+    }
+    .shot-beat {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11px;
+      color: var(--muted);
+      margin-right: 8px;
+    }
+    .config-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .err-text { color: var(--red); font-size: 12px; font-family: "JetBrains Mono", monospace; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <span class="material-symbols-rounded" style="color:var(--accent)">monitoring</span>
+        <span>Infinite Pawn Studio</span>
+        <span class="tag">Local Only</span>
+      </div>
+      <div class="header-right">
+        <span id="producer-pill" class="pill"><span class="dot"></span><span>Checking producer…</span></span>
+        <span id="spark-pill" class="pill"><span class="dot"></span><span>Spark: …</span></span>
+        <a class="ext-link" href="https://besticandois.com/" target="_blank" rel="noopener">Open besticandois.com ↗</a>
+        <span id="updated-at" class="mono"></span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="grid-4">
+      <div class="card">
+        <div class="card-label"><span>Catalog & Queue</span><span class="material-symbols-rounded" style="font-size:18px">video_library</span></div>
+        <div id="kpi-counts" class="kpi-value">—</div>
+        <div id="kpi-counts-sub" class="kpi-sub">Loading local SQLite…</div>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>Render Speed & ETA</span><span class="material-symbols-rounded" style="font-size:18px">speed</span></div>
+        <div id="kpi-speed" class="kpi-value">—</div>
+        <div id="kpi-speed-sub" class="kpi-sub">From render_timings.jsonl</div>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>Live on besticandois.com</span><span class="material-symbols-rounded" style="font-size:18px">live_tv</span></div>
+        <div id="kpi-live" class="kpi-value">—</div>
+        <div id="kpi-live-sub" class="kpi-sub">Checking public broadcast…</div>
+      </div>
+      <div class="card">
+        <div class="card-label"><span>Local Storage (scratch)</span><span class="material-symbols-rounded" style="font-size:18px">hard_drive</span></div>
+        <div id="kpi-storage" class="kpi-value">—</div>
+        <div id="kpi-storage-sub" class="kpi-sub">Episodes directory & disk free</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px;color:var(--accent)">movie_creation</span> Active Pipeline Job</h2>
+        <div id="config-chips" class="config-list"></div>
+      </div>
+      <div id="active-summary" style="font-size:14px;">Checking active job…</div>
+      <div id="active-dialogue" class="kpi-sub" style="margin-top:6px;"></div>
+      <div class="progress-wrap"><div id="active-progress" class="progress-bar"></div></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <div class="section-head">
+          <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px">terminal</span> Live Producer Log (`batch.log`)</h2>
+          <span class="mono" style="color:var(--muted)">auto-refresh 5s</span>
+        </div>
+        <div id="log-box" class="log-box">Loading…</div>
+      </div>
+
+      <div class="card">
+        <div class="section-head">
+          <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px">timer</span> Recent Render Timings</h2>
+        </div>
+        <div style="overflow:auto; max-height:310px;">
+          <table>
+            <thead>
+              <tr><th>Episode</th><th>Shots</th><th>Len</th><th>Render</th><th>Total</th></tr>
+            </thead>
+            <tbody id="timings-body"><tr><td colspan="5" style="color:var(--muted)">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="ready">Ready (<span id="tab-ready-n">0</span>)</button>
+          <button class="tab-btn" data-tab="scripted">Queued Scripts (<span id="tab-scripted-n">0</span>)</button>
+          <button class="tab-btn" data-tab="rendering">Rendering (<span id="tab-rendering-n">0</span>)</button>
+          <button class="tab-btn" data-tab="failed">Failed (<span id="tab-failed-n">0</span>)</button>
+        </div>
+        <input id="ep-search" class="search-input" type="search" placeholder="Filter by title or item…" />
+      </div>
+      <div id="episodes-container"></div>
+    </section>
+  </main>
+
+  <div id="modal-backdrop" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <div id="modal-title" style="font-weight:700;font-size:16px;">Episode</div>
+          <div id="modal-sub" class="kpi-sub"></div>
+        </div>
+        <button id="modal-close" class="btn" type="button">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script>
+    let currentTab = "ready";
+    let allEpisodes = [];
+
+    function fmtBytes(b) {
+      if (!b) return "0 B";
+      const u = ["B", "KB", "MB", "GB", "TB"];
+      let i = 0, v = Number(b);
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
+    }
+    function fmtMoney(n) { return "$" + Number(n || 0).toLocaleString("en-US"); }
+    function fmtDur(s) {
+      const t = Math.round(Number(s || 0));
+      return `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, "0")}s`;
+    }
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+    }
+
+    async function refreshOverview() {
+      try {
+        const res = await fetch("/api/studio/overview", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+
+        document.getElementById("updated-at").textContent = d.timestamp.slice(11, 19) + " UTC";
+
+        const pPill = document.getElementById("producer-pill");
+        const act = d.producer.activity || {};
+        if (d.producer.running) {
+          const p0 = d.producer.processes[0];
+          const label = act.phase.replace(/_/g, " ");
+          pPill.innerHTML = `<span class="dot ok"></span><span>Producer: ${esc(label)} (PID ${p0.pid})</span>`;
+        } else {
+          pPill.innerHTML = `<span class="dot"></span><span>Producer: idle</span>`;
+        }
+
+        const sPill = document.getElementById("spark-pill");
+        const sm = d.spark || {};
+        const sDot = sm.mode === "unreachable" ? "err" : (sm.ready ? "ok" : "warn");
+        sPill.innerHTML = `<span class="dot ${sDot}"></span><span>Spark: ${esc(sm.mode || "unknown")}</span>`;
+
+        const c = d.counts;
+        document.getElementById("kpi-counts").textContent = `${c.ready} ready · ${c.scripted} queued`;
+        document.getElementById("kpi-counts-sub").textContent = `${c.rendering} rendering · ${c.failed} failed`;
+        document.getElementById("tab-ready-n").textContent = c.ready;
+        document.getElementById("tab-scripted-n").textContent = c.scripted;
+        document.getElementById("tab-rendering-n").textContent = c.rendering;
+        document.getElementById("tab-failed-n").textContent = c.failed;
+
+        const tm = d.timings;
+        document.getElementById("kpi-speed").textContent = tm.latest_min ? `${tm.latest_min} min/ep` : "—";
+        document.getElementById("kpi-speed-sub").textContent =
+          (tm.avg_recent_min ? `Avg last 5: ${tm.avg_recent_min}m` : "No timings yet") +
+          (tm.est_queue_hours ? ` · Queue ETA ~${tm.est_queue_hours}h` : "");
+
+        const bl = d.broadcast_live || {};
+        document.getElementById("kpi-live").textContent = bl.reachable ? `${bl.ready} synced` : "Unreachable";
+        document.getElementById("kpi-live-sub").textContent = bl.now_playing
+          ? `On air: ${bl.now_playing.title}` + (bl.up_next_title ? ` · Next: ${bl.up_next_title}` : "")
+          : (bl.error || "Standing by");
+
+        const st = d.storage || {};
+        document.getElementById("kpi-storage").textContent = fmtBytes(st.episodes_bytes);
+        document.getElementById("kpi-storage-sub").textContent = `${fmtBytes(st.disk_free_bytes)} free of ${fmtBytes(st.disk_total_bytes)}`;
+
+        const cfg = d.config || {};
+        document.getElementById("config-chips").innerHTML = [
+          `length=${cfg.episode_length}`,
+          `mode=${cfg.video_mode}`,
+          cfg.resolution,
+          `lora=${cfg.video_lora}`,
+          `auto-sync=${cfg.coolify_auto_sync ? "on" : "off"}`,
+        ].map(t => `<span class="chip mono">${esc(t)}</span>`).join("");
+
+        const aep = d.producer.active_episode;
+        const bar = document.getElementById("active-progress");
+        if (act.phase === "writing_scripts") {
+          document.getElementById("active-summary").textContent =
+            `Writing scripts on Spark (${c.scripted} scripted in queue so far)…`;
+          document.getElementById("active-dialogue").textContent = act.dialogue || act.last_event || "";
+          bar.style.width = `${Math.min(100, c.scripted)}%`;
+        } else if (aep) {
+          const pct = aep.shots_total ? Math.round(((act.shot_index || aep.clips_done) / aep.shots_total) * 100) : 0;
+          document.getElementById("active-summary").innerHTML =
+            `Rendering <strong>${esc(aep.title)}</strong> — ${esc(aep.item_name)} (ask ${fmtMoney(aep.asking_price)}) · ` +
+            `Shot ${act.shot_index || aep.clips_done}/${aep.shots_total} (${aep.keyframes_done} KFs, ${aep.clips_done} clips saved)`;
+          document.getElementById("active-dialogue").textContent = act.dialogue ? `"${act.dialogue}"` : (act.beat || "");
+          bar.style.width = `${Math.min(100, Math.max(4, pct))}%`;
+        } else if (d.producer.running) {
+          document.getElementById("active-summary").textContent = `Producer active (${act.phase.replace(/_/g, " ")})`;
+          document.getElementById("active-dialogue").textContent = act.last_event || "";
+          bar.style.width = "10%";
+        } else {
+          document.getElementById("active-summary").textContent = "No active render running.";
+          document.getElementById("active-dialogue").textContent = "";
+          bar.style.width = "0%";
+        }
+
+        const lb = document.getElementById("log-box");
+        const atBottom = lb.scrollHeight - lb.scrollTop - lb.clientHeight < 40;
+        lb.textContent = (d.log_tail || []).join("\n") || "(batch.log is empty)";
+        if (atBottom) lb.scrollTop = lb.scrollHeight;
+
+        const tbody = document.getElementById("timings-body");
+        if (!tm.rows || !tm.rows.length) {
+          tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">No completed timed episodes yet.</td></tr>`;
+        } else {
+          tbody.innerHTML = tm.rows.map(r => `
+            <tr>
+              <td><strong>${esc(r.title)}</strong><div class="mono" style="color:var(--muted)">${esc(r.episode_id)}</div></td>
+              <td>${r.shots}</td>
+              <td>${fmtDur(r.duration_sec)}</td>
+              <td>${(r.render_sec / 60).toFixed(1)}m</td>
+              <td><strong>${(r.total_sec / 60).toFixed(1)}m</strong></td>
+            </tr>
+          `).join("");
+        }
+      } catch {}
+    }
+
+    async function refreshEpisodes() {
+      try {
+        const res = await fetch("/api/studio/episodes?limit=300", { cache: "no-store" });
+        if (!res.ok) return;
+        const d = await res.json();
+        allEpisodes = d.episodes || [];
+        renderEpisodes();
+      } catch {}
+    }
+
+    function renderEpisodes() {
+      const q = (document.getElementById("ep-search").value || "").trim().toLowerCase();
+      const filtered = allEpisodes.filter(e => {
+        if (e.status !== currentTab) return false;
+        if (!q) return true;
+        return (e.title + " " + e.item_name + " " + e.episode_id).toLowerCase().includes(q);
+      });
+
+      const box = document.getElementById("episodes-container");
+      if (!filtered.length) {
+        box.innerHTML = `<div style="color:var(--muted);padding:16px 4px;">No episodes in "${esc(currentTab)}".</div>`;
+        return;
+      }
+
+      if (currentTab === "ready") {
+        box.innerHTML = `<div class="ep-grid">${filtered.map(e => `
+          <div class="ep-card">
+            ${e.has_thumb ? `<img class="ep-thumb" src="/api/studio/episodes/${esc(e.episode_id)}/thumb" loading="lazy" alt="" />` : `<div class="ep-thumb"></div>`}
+            <div class="ep-body">
+              <div class="ep-title">${esc(e.title)}</div>
+              <div class="ep-item">${esc(e.item_name)}</div>
+              <div class="ep-meta">
+                <span class="chip">${fmtDur(e.duration_sec)} · ${e.shots} shots</span>
+                <span class="chip">${fmtBytes(e.mp4_bytes)}</span>
+                <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? `Sold ${fmtMoney(e.final_offer)}` : `Walked (ask ${fmtMoney(e.asking_price)})`}</span>
+              </div>
+              <div class="ep-actions">
+                <button class="btn primary" onclick="openEpisode('${esc(e.episode_id)}', true)">▶ Preview</button>
+                <button class="btn" onclick="openEpisode('${esc(e.episode_id)}', false)">Script</button>
+              </div>
+            </div>
+          </div>
+        `).join("")}</div>`;
+      } else {
+        box.innerHTML = `<div style="overflow:auto;"><table>
+          <thead><tr><th>Episode</th><th>Item</th><th>Ask → Offer</th><th>Shots</th><th>Status / Info</th><th></th></tr></thead>
+          <tbody>${filtered.map(e => `
+            <tr>
+              <td><strong>${esc(e.title)}</strong><div class="mono" style="color:var(--muted)">${esc(e.episode_id)}</div></td>
+              <td>${esc(e.item_name)}</td>
+              <td>${fmtMoney(e.asking_price)} → ${fmtMoney(e.final_offer)} <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? "Deal" : "Walk"}</span></td>
+              <td>${e.shots}</td>
+              <td>${e.error ? `<div class="err-text">${esc(e.error.slice(0, 180))}</div>` : `<span class="mono" style="color:var(--muted)">${esc(e.archetype || e.status)}</span>`}</td>
+              <td><button class="btn" onclick="openEpisode('${esc(e.episode_id)}', false)">Read Script</button></td>
+            </tr>
+          `).join("")}</tbody>
+        </table></div>`;
+      }
+    }
+
+    window.openEpisode = async function(epId, showVideo) {
+      const res = await fetch(`/api/studio/episodes/${encodeURIComponent(epId)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const d = await res.json();
+      const s = d.script || {};
+      document.getElementById("modal-title").textContent = s.title || epId;
+      document.getElementById("modal-sub").textContent =
+        `${s.item_name || ""} · Ask ${fmtMoney(s.asking_price)} · Appraised ${fmtMoney(s.appraised_value)} · Offer ${fmtMoney(s.final_offer)} (${s.deal_closed ? "SOLD" : "WALKED"})`;
+      let html = "";
+      if (showVideo && d.has_video) {
+        html += `<video class="preview-player" controls autoplay src="/api/studio/episodes/${encodeURIComponent(epId)}/video"></video>`;
+      }
+      if (d.error) {
+        html += `<div class="err-text" style="margin-bottom:12px;">Error: ${esc(d.error)}</div>`;
+      }
+      html += (s.shots || []).map(sh => `
+        <div class="shot-row">
+          <span class="shot-beat">[${sh.index}] ${esc(sh.beat)} (${esc(sh.set_name)})</span>
+          <span class="shot-speaker">${esc(sh.speaker_display || sh.speaker)}:</span>
+          <span>${esc(sh.dialogue)}</span>
+        </div>
+      `).join("");
+      document.getElementById("modal-body").innerHTML = html;
+      document.getElementById("modal-backdrop").classList.add("open");
+    };
+
+    function closeModal() {
+      document.getElementById("modal-backdrop").classList.remove("open");
+      document.getElementById("modal-body").innerHTML = "";
+    }
+    document.getElementById("modal-close").addEventListener("click", closeModal);
+    document.getElementById("modal-backdrop").addEventListener("click", ev => {
+      if (ev.target.id === "modal-backdrop") closeModal();
+    });
+    document.addEventListener("keydown", ev => { if (ev.key === "Escape") closeModal(); });
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentTab = btn.dataset.tab;
+        renderEpisodes();
+      });
+    });
+    document.getElementById("ep-search").addEventListener("input", renderEpisodes);
+
+    refreshOverview();
+    refreshEpisodes();
+    setInterval(refreshOverview, 5000);
+    setInterval(refreshEpisodes, 15000);
+  </script>
+</body>
+</html>

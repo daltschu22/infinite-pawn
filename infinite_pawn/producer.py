@@ -201,11 +201,15 @@ class EndlessProducer:
                 else:
                     can_llm, _ = self._spark_mode_ready(self.settings.spark_llm_mode)
                 if can_llm:
-                    needed = max(1, script_buffer - queued_scripts)
-                    try:
-                        self.write_batch(count=needed, allow_fallback=not self.spark_mode.configured)
-                    except Exception:
-                        log.exception("Error while writing script batch")
+                    target_buffer = script_buffer
+                    if max_episodes > 0:
+                        target_buffer = min(script_buffer, max_episodes - rendered_count)
+                    needed = target_buffer - queued_scripts
+                    if needed > 0:
+                        try:
+                            self.write_batch(count=needed, allow_fallback=not self.spark_mode.configured)
+                        except Exception:
+                            log.exception("Error while writing script batch")
                 elif queued_scripts == 0:
                     log.info("No scripted episodes and Spark not in LLM mode; seeding one fallback script")
                     try:

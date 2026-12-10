@@ -24,6 +24,7 @@ from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
 from .script_corpus import build_structured_writer_sft, extract_script_corpus
 from .server import create_app
+from .studio_server import create_studio_app
 from .trainer import sync_and_train_lora
 
 
@@ -66,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Start the 24/7 Web TV channel, submission UI, and MPEG-TS stream.")
     p_serve.add_argument("--host", default="", help="Bind host (defaults to PAWN_HOST).")
     p_serve.add_argument("--port", type=int, default=0, help="Bind port (defaults to PAWN_PORT).")
+
+    p_studio = sub.add_parser("studio", help="Start the strictly-local render queue & producer monitor dashboard.")
+    p_studio.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1; use LAN IP for Caddy proxy).")
+    p_studio.add_argument("--port", type=int, default=8096, help="Bind port (default 8096).")
+    p_studio.add_argument("--public-url", default="https://besticandois.com", help="Public broadcast URL for live status card.")
 
     p_sub = sub.add_parser("submit", help="Queue a custom 'Bring Your Own Junk' item.")
     p_sub.add_argument("item_name", help="Absurd item to pitch to Brick.")
@@ -198,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         app = create_app(settings)
         uvicorn.run(app, host=args.host or settings.host, port=args.port or settings.port)
+        return 0
+
+    if args.cmd == "studio":
+        app = create_studio_app(settings, public_url=args.public_url)
+        uvicorn.run(app, host=args.host, port=args.port)
         return 0
 
     if args.cmd == "submit":
