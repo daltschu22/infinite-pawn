@@ -7,6 +7,7 @@ import logging
 import math
 from pathlib import Path
 import subprocess
+import tempfile
 import textwrap
 from typing import Any
 
@@ -792,9 +793,16 @@ class EpisodeCompositor:
             body_label = "[mix]"
         filters.append(f"[theme]{body_label}concat=n=2:v=0:a=1,alimiter=limit=0.95:level=0:latency=1,"
                        f"{fmt},apad,atrim=duration={total:.6f}[aout]")
-        subprocess.run(args + ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[aout]",
-                               "-c:v", "copy", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "256k",
-                               "-movflags", "+faststart", str(output)], check=True)
+        # Finish the audio before muxing. Older AAC assemblies can block FFmpeg's video
+        # copy queue while the audio filter is waiting for the intro or the next bed.
+        with tempfile.TemporaryDirectory(prefix="pawn-score-") as tmp:
+            soundtrack = Path(tmp) / "soundtrack.m4a"
+            subprocess.run(args + ["-filter_complex", ";".join(filters), "-map", "[aout]",
+                                   "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "256k",
+                                   str(soundtrack)], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-y", "-i", str(dry), "-i", str(soundtrack),
+                            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart",
+                            str(output)], check=True)
         video, audio = probe_stream_durations(output)
         if min(video, audio) <= 1 or abs(video - audio) > 0.6 or abs(audio - total) > 0.6:
             raise RuntimeError(f"Soundtrack duration mismatch for {output}: video={video}, audio={audio}, source={total}")
