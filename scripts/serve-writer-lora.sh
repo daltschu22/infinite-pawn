@@ -14,7 +14,7 @@ set -euo pipefail
 BASE_MODEL="${WRITER_BASE_MODEL:-Qwen/Qwen3-14B}"
 RUN_NAME="${WRITER_RUN_NAME:-pawn_stars_writer_v1}"
 PORT="${WRITER_SERVE_PORT:-8096}"
-HOST="${WRITER_SERVE_HOST:-0.0.0.0}"
+HOST="${WRITER_SERVE_HOST:-127.0.0.1}"
 
 WORK="$HOME/infinite-pawn-writer"
 VENV="$WORK/venv"

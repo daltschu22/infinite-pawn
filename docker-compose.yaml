@@ -16,7 +16,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    pids_limit: 128
+    pids_limit: 256
     mem_limit: 1536m
     mem_reservation: 256m
     cpus: 2.0
