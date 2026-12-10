@@ -4,9 +4,6 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Infinite Pawn Studio — Local Render & Queue Monitor</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400,0..1,0&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #111318;
@@ -69,6 +66,7 @@
     .header-right {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 12px;
       font-size: 13px;
       color: var(--muted);
@@ -109,7 +107,7 @@
     }
     .grid-4 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
       gap: 14px;
     }
     .grid-2 {
@@ -121,6 +119,7 @@
       .grid-2 { grid-template-columns: 1fr; }
     }
     .card {
+      min-width: 0;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -240,7 +239,7 @@
     }
     .ep-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
       gap: 12px;
     }
     .ep-card {
@@ -278,6 +277,7 @@
     .chip {
       padding: 2px 7px;
       border-radius: 6px;
+      min-width: 0;
       background: var(--surface);
       border: 1px solid var(--border);
     }
@@ -321,6 +321,7 @@
     }
     .modal-backdrop.open { display: flex; }
     .modal {
+      min-width: 0;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
@@ -380,14 +381,13 @@
   <header>
     <div class="header-inner">
       <div class="brand">
-        <span class="material-symbols-rounded" style="color:var(--accent)">monitoring</span>
         <span>Infinite Pawn Studio</span>
         <span class="tag">Local Only</span>
       </div>
       <div class="header-right">
         <span id="producer-pill" class="pill"><span class="dot"></span><span>Checking producer…</span></span>
         <span id="spark-pill" class="pill"><span class="dot"></span><span>Spark: …</span></span>
-        <a class="ext-link" href="https://besticandois.com/" target="_blank" rel="noopener">Open besticandois.com ↗</a>
+        <a id="channel-link" hidden class="ext-link" href="https://besticandois.com/" target="_blank" rel="noopener">Open besticandois.com ↗</a>
         <span id="updated-at" class="mono"></span>
       </div>
     </div>
@@ -396,22 +396,22 @@
   <main>
     <section class="grid-4">
       <div class="card">
-        <div class="card-label"><span>Catalog & Queue</span><span class="material-symbols-rounded" style="font-size:18px">video_library</span></div>
+        <div class="card-label"><span>Catalog & Queue</span></div>
         <div id="kpi-counts" class="kpi-value">—</div>
         <div id="kpi-counts-sub" class="kpi-sub">Loading local SQLite…</div>
       </div>
       <div class="card">
-        <div class="card-label"><span>Render Speed & ETA</span><span class="material-symbols-rounded" style="font-size:18px">speed</span></div>
+        <div class="card-label"><span>Render Speed & ETA</span></div>
         <div id="kpi-speed" class="kpi-value">—</div>
         <div id="kpi-speed-sub" class="kpi-sub">From render_timings.jsonl</div>
       </div>
       <div class="card">
-        <div class="card-label"><span>Live on besticandois.com</span><span class="material-symbols-rounded" style="font-size:18px">live_tv</span></div>
+        <div class="card-label"><span id="catalog-label">Finished runtime</span></div>
         <div id="kpi-live" class="kpi-value">—</div>
-        <div id="kpi-live-sub" class="kpi-sub">Checking public broadcast…</div>
+        <div id="kpi-live-sub" class="kpi-sub">Checking catalog…</div>
       </div>
       <div class="card">
-        <div class="card-label"><span>Local Storage (scratch)</span><span class="material-symbols-rounded" style="font-size:18px">hard_drive</span></div>
+        <div class="card-label"><span>Local Storage (scratch)</span></div>
         <div id="kpi-storage" class="kpi-value">—</div>
         <div id="kpi-storage-sub" class="kpi-sub">Episodes directory & disk free</div>
       </div>
@@ -419,7 +419,7 @@
 
     <section class="card">
       <div class="section-head">
-        <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px;color:var(--accent)">movie_creation</span> Active Pipeline Job</h2>
+        <h2 class="section-title">Active Pipeline Job</h2>
         <div id="config-chips" class="config-list"></div>
       </div>
       <div id="active-summary" style="font-size:14px;">Checking active job…</div>
@@ -430,7 +430,7 @@
     <section class="grid-2">
       <div class="card">
         <div class="section-head">
-          <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px">terminal</span> Live Producer Log (`batch.log`)</h2>
+          <h2 class="section-title">Live Producer Log (`batch.log`)</h2>
           <span class="mono" style="color:var(--muted)">auto-refresh 5s</span>
         </div>
         <div id="log-box" class="log-box">Loading…</div>
@@ -438,7 +438,7 @@
 
       <div class="card">
         <div class="section-head">
-          <h2 class="section-title"><span class="material-symbols-rounded" style="font-size:19px">timer</span> Recent Render Timings</h2>
+          <h2 class="section-title">Recent Render Timings</h2>
         </div>
         <div style="overflow:auto; max-height:310px;">
           <table>
@@ -501,7 +501,7 @@
     async function refreshOverview() {
       try {
         const res = await fetch("/api/studio/overview", { cache: "no-store" });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error("Status unavailable");
         const d = await res.json();
 
         document.getElementById("updated-at").textContent = d.timestamp.slice(11, 19) + " UTC";
@@ -518,7 +518,7 @@
 
         const sPill = document.getElementById("spark-pill");
         const sm = d.spark || {};
-        const sDot = sm.mode === "unreachable" ? "err" : (sm.ready ? "ok" : "warn");
+        const sDot = sm.mode === "unreachable" ? "err" : (!sm.working && sm.ready?.[sm.mode] ? "ok" : "warn");
         sPill.innerHTML = `<span class="dot ${sDot}"></span><span>Spark: ${esc(sm.mode || "unknown")}</span>`;
 
         const c = d.counts;
@@ -535,11 +535,20 @@
           (tm.avg_recent_min ? `Avg last 5: ${tm.avg_recent_min}m` : "No timings yet") +
           (tm.est_queue_hours ? ` · Queue ETA ~${tm.est_queue_hours}h` : "");
 
-        const bl = d.broadcast_live || {};
-        document.getElementById("kpi-live").textContent = bl.reachable ? `${bl.ready} synced` : "Unreachable";
-        document.getElementById("kpi-live-sub").textContent = bl.now_playing
-          ? `On air: ${bl.now_playing.title}` + (bl.up_next_title ? ` · Next: ${bl.up_next_title}` : "")
-          : (bl.error || "Standing by");
+        const bl = d.broadcast_live;
+        if (bl) {
+          document.getElementById("catalog-label").textContent = "Public broadcast";
+          const link = document.getElementById("channel-link");
+          link.href = bl.url;
+          link.hidden = false;
+          document.getElementById("kpi-live").textContent = bl.reachable ? `${bl.ready} synced` : "Unreachable";
+          document.getElementById("kpi-live-sub").textContent = bl.now_playing
+            ? `On air: ${bl.now_playing.title}` + (bl.up_next_title ? ` · Next: ${bl.up_next_title}` : "")
+            : (bl.error || "Standing by");
+        } else {
+          document.getElementById("kpi-live").textContent = fmtDur(d.ready_runtime_sec);
+          document.getElementById("kpi-live-sub").textContent = `Across ${c.ready} finished episodes`;
+        }
 
         const st = d.storage || {};
         document.getElementById("kpi-storage").textContent = fmtBytes(st.episodes_bytes);
@@ -597,7 +606,9 @@
             </tr>
           `).join("");
         }
-      } catch {}
+      } catch {
+        document.getElementById("updated-at").textContent = "Status unavailable · retrying";
+      }
     }
 
     async function refreshEpisodes() {

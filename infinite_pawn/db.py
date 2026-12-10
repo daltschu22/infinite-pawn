@@ -16,15 +16,21 @@ def _utc_now() -> str:
 
 
 class Store:
-    def __init__(self, db_path: Path):
+    def __init__(self, db_path: Path, *, read_only: bool = False):
         self.db_path = db_path
+        self.read_only = read_only
+        if read_only:
+            return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30)
+        if self.read_only:
+            conn = sqlite3.connect(f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        else:
+            conn = sqlite3.connect(str(self.db_path), timeout=30)
+            conn.execute("PRAGMA journal_mode=WAL;")
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
@@ -281,6 +287,10 @@ class Store:
             raise
         finally:
             conn.close()
+
+    def ready_runtime_sec(self) -> float:
+        with self._connect() as conn:
+            return conn.execute("SELECT COALESCE(SUM(duration_sec), 0) FROM episodes WHERE status = 'ready'").fetchone()[0]
 
     def list_episodes(self, status: str | None = None, limit: int = 100) -> list[EpisodeRecord]:
         with self._connect() as conn:

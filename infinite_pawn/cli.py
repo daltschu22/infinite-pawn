@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     p_studio = sub.add_parser("studio", help="Start the strictly-local render queue & producer monitor dashboard.")
     p_studio.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1; use LAN IP for Caddy proxy).")
     p_studio.add_argument("--port", type=int, default=8096, help="Bind port (default 8096).")
-    p_studio.add_argument("--public-url", default="https://besticandois.com", help="Public broadcast URL for live status card.")
+    p_studio.add_argument("--public-url", default="https://besticandois.com", help="Public broadcast URL for the live status card (empty for local data only).")
 
     p_sub = sub.add_parser("submit", help="Queue a custom 'Bring Your Own Junk' item.")
     p_sub.add_argument("item_name", help="Absurd item to pitch to Brick.")
@@ -151,6 +151,11 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     settings = Settings.from_env()
+    if args.cmd == "studio":
+        app = create_studio_app(settings, public_url=args.public_url)
+        uvicorn.run(app, host=args.host, port=args.port)
+        return 0
+
     settings.ensure_dirs()
     bible = load_show_bible(settings.bible_path)
     store = Store(settings.db_path)
@@ -204,11 +209,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "serve":
         app = create_app(settings)
         uvicorn.run(app, host=args.host or settings.host, port=args.port or settings.port)
-        return 0
-
-    if args.cmd == "studio":
-        app = create_studio_app(settings, public_url=args.public_url)
-        uvicorn.run(app, host=args.host, port=args.port)
         return 0
 
     if args.cmd == "submit":

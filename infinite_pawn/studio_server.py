@@ -49,8 +49,13 @@ def _find_producer_processes() -> list[dict[str, Any]]:
         if len(parts) < 3:
             continue
         pid_s, etime, cmd = parts
-        if "infinite_pawn.cli" in cmd and any(w in cmd for w in (" produce", " render", " write")):
-            procs.append({"pid": int(pid_s), "elapsed": etime, "cmd": cmd})
+        match = re.match(
+            r"^(?:(?:\S*/)?python[\d.]*\s+(?:-\S+\s+)*(?:infinite_pawn\.cli|(?:\S*/)?infinite-pawn)|"
+            r"(?:\S*/)?infinite-pawn)\s+(?:--verbose\s+|-v\s+)?(produce|render|write)\b",
+            cmd,
+        )
+        if match:
+            procs.append({"pid": int(pid_s), "elapsed": etime, "command": match.group(1)})
     return procs
 
 
@@ -141,9 +146,8 @@ def _read_timings(path: Path) -> list[dict[str, Any]]:
 
 def create_studio_app(settings: Settings | None = None, *, public_url: str = "https://besticandois.com") -> FastAPI:
     cfg = settings or Settings.from_env()
-    cfg.ensure_dirs()
     bible = load_show_bible(cfg.bible_path)
-    store = Store(cfg.db_path)
+    store = Store(cfg.db_path, read_only=True)
     spark_mode = SparkModeClient(cfg.spark_mode_url)
 
     app = FastAPI(
@@ -207,7 +211,7 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
 
     @app.get("/", response_class=HTMLResponse)
     def studio_index() -> HTMLResponse:
-        html_path = cfg.web_dir / "studio.html"
+        html_path = Path(__file__).with_name("studio.html")
         if not html_path.is_file():
             return HTMLResponse("<h1>Infinite Pawn Studio</h1><p>studio.html missing.</p>", status_code=500)
         return HTMLResponse(
@@ -284,7 +288,8 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
                 "avg_recent_min": round(avg_sec / 60.0, 1) if avg_sec else None,
                 "est_queue_hours": round((queued_total * eta_per_ep_sec) / 3600.0, 1) if queued_total else 0.0,
             },
-            "broadcast_live": _get_public_broadcast(),
+            "broadcast_live": _get_public_broadcast() if public_url else None,
+            "ready_runtime_sec": store.ready_runtime_sec(),
             "storage": _get_storage_stats(),
             "config": {
                 "episode_length": cfg.episode_length,
