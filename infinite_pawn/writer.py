@@ -590,302 +590,50 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         default_frames = nearest_valid_frames(self.settings.video_frames)
         style = self.bible["show"]["visual_style"]
 
+        # Only layout/set/cast metadata per beat; real-TV chyrons are assigned sparingly below
+        # (never screenplay beat labels like "BACKSTORY" or "HAGGLING", and never on every single cut).
         beat_table: dict[str, dict[str, Any]] = {
-            "walk_in": {
-                "set_name": "counter_wide",
-                "cast_refs": ["customer"],
-                "include_item": True,
-                "chyron_title": item_name.upper()[:54],
-                "chyron_subtitle": f"{customer_name.upper()} • {customer_occ.upper()}",
-                "chyron_badge": f"ASKING: {_format_money(asking)}",
-                "sting_before": "",
-            },
-            "customer_confessional": {
-                "set_name": "confessional",
-                "cast_refs": ["customer"],
-                "include_item": False,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": customer_occ.upper(),
-                "chyron_badge": "",
-                "sting_before": "blues_short",
-            },
-            "brick_history": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": cast["brick"]["chyron_title"],
-                "chyron_badge": "INSPECTION",
-                "sting_before": "",
-            },
-            "call_buddy": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": cast["brick"]["chyron_title"],
-                "chyron_badge": "CALLING A BUDDY",
-                "sting_before": "",
-            },
-            "expert_inspect": {
-                "set_name": "counter_wide",
-                "cast_refs": ["expert"],
-                "include_item": True,
-                "chyron_title": (expert_name or "SPECIALIST APPRAISER").upper(),
-                "chyron_subtitle": (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62],
-                "chyron_badge": "EXPERT REVIEW",
-                "sting_before": "",
-            },
-            "expert_appraisal": {
-                "set_name": "counter_wide",
-                "cast_refs": ["expert"],
-                "include_item": True,
-                "chyron_title": (expert_name or "SPECIALIST APPRAISER").upper(),
-                "chyron_subtitle": (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62],
-                "chyron_badge": f"APPRAISAL: {_format_money(appraised)}",
-                "sting_before": "blues_short",
-            },
-            "brick_confessional": {
-                "set_name": "confessional",
-                "cast_refs": ["brick"],
-                "include_item": False,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": cast["brick"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "chumbo_hype": {
-                "set_name": "counter_wide",
-                "cast_refs": ["chumbo"],
-                "include_item": True,
-                "chyron_title": cast["chumbo"]["name"].upper(),
-                "chyron_subtitle": cast["chumbo"]["chyron_title"],
-                "chyron_badge": "SOLO AT COUNTER",
-                "sting_before": "blues_short",
-            },
-            "chumbo_confessional": {
-                "set_name": "confessional",
-                "cast_refs": ["chumbo"],
-                "include_item": False,
-                "chyron_title": cast["chumbo"]["name"].upper(),
-                "chyron_subtitle": cast["chumbo"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "pops_intervenes": {
-                "set_name": "counter_wide",
-                "cast_refs": ["pops", "chumbo"],
-                "include_item": True,
-                "chyron_title": cast["pops"]["name"].upper(),
-                "chyron_subtitle": cast["pops"]["chyron_title"],
-                "chyron_badge": "NOT SO FAST",
-                "sting_before": "blues_short",
-            },
-            "pops_nostalgia": {
-                "set_name": "counter_wide",
-                "cast_refs": ["pops"],
-                "include_item": True,
-                "chyron_title": cast["pops"]["name"].upper(),
-                "chyron_subtitle": cast["pops"]["chyron_title"],
-                "chyron_badge": "OLD SCHOOL",
-                "sting_before": "",
-            },
-            "pops_confessional": {
-                "set_name": "confessional",
-                "cast_refs": ["pops"],
-                "include_item": False,
-                "chyron_title": cast["pops"]["name"].upper(),
-                "chyron_subtitle": cast["pops"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "blues_short",
-            },
-            "brick_test_call": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": "LET'S SEE IF IT WORKS",
-                "chyron_badge": "TEST TIME",
-                "sting_before": "",
-            },
-            "live_demo": {
-                "set_name": "counter_wide",
-                "cast_refs": ["chumbo", "brick"],
-                "include_item": True,
-                "chyron_title": "LIVE COUNTER TEST",
-                "chyron_subtitle": item_name.upper()[:60],
-                "chyron_badge": "TESTING",
-                "sting_before": "blues_short",
-            },
-            "spot_the_fake": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": "AUTHENTICITY CHECK",
-                "chyron_subtitle": f"{cast['brick']['name'].upper()} SPOTS A TELL",
-                "chyron_badge": "RED FLAG",
-                "sting_before": "blues_short",
-            },
-            "hard_pass": {
-                "set_name": "counter_wide",
-                "cast_refs": ["pops", "brick"],
-                "include_item": True,
-                "chyron_title": "HARD PASS",
-                "chyron_subtitle": f"ASKING {_format_money(asking)}  •  NO OFFER",
-                "chyron_badge": "NO DEAL",
-                "sting_before": "",
-            },
-            "haggle_open": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": f"OPENING OFFER: {_format_money(max(1, int(final_offer * 0.7)) if final_offer else 10)}",
-                "chyron_subtitle": f"ASKING {_format_money(asking)}",
-                "chyron_badge": "NEGOTIATING",
-                "sting_before": "blues_short",
-            },
-            "customer_counter": {
-                "set_name": "counter_wide",
-                "cast_refs": ["customer"],
-                "include_item": True,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": "HOLDING FIRM ON PRICE",
-                "chyron_badge": "COUNTER-OFFER",
-                "sting_before": "",
-            },
-            "haggle": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick", "chumbo"],
-                "include_item": True,
-                "chyron_title": f"BEST I CAN DO: {_format_money(final_offer)}" if final_offer else "PASSING ON THIS ONE",
-                "chyron_subtitle": f"ASKING {_format_money(asking)}" + (f"  •  APPRAISED {_format_money(appraised)}" if appraised else ""),
-                "chyron_badge": "DEAL!" if deal_closed else "NO DEAL",
-                "sting_before": "blues_short",
-            },
-            "haggle_close": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick", "chumbo"],
-                "include_item": True,
-                "chyron_title": f"BEST I CAN DO: {_format_money(final_offer)}" if final_offer else "NO OFFER",
-                "chyron_subtitle": f"ASKING {_format_money(asking)}" + (f"  •  VALUE {_format_money(appraised)}" if appraised else ""),
-                "chyron_badge": "DEAL!" if deal_closed else "NO DEAL",
-                "sting_before": "blues_short",
-            },
-            "customer_story": {
-                "set_name": "counter_wide",
-                "cast_refs": ["customer"],
-                "include_item": True,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": f"ASKING {_format_money(asking)}",
-                "chyron_badge": "BACKSTORY",
-                "sting_before": "",
-            },
-            "customer_react_confessional": {
-                "set_name": "confessional",
-                "cast_refs": ["customer"],
-                "include_item": False,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": customer_occ.upper()[:62],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "chumbo_banter": {
-                "set_name": "counter_wide",
-                "cast_refs": ["chumbo", "brick"],
-                "include_item": True,
-                "chyron_title": cast["chumbo"]["name"].upper(),
-                "chyron_subtitle": cast["chumbo"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "chumbo_confessional_2": {
-                "set_name": "confessional",
-                "cast_refs": ["chumbo"],
-                "include_item": False,
-                "chyron_title": cast["chumbo"]["name"].upper(),
-                "chyron_subtitle": cast["chumbo"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "expert_history": {
-                "set_name": "counter_wide",
-                "cast_refs": ["expert"],
-                "include_item": True,
-                "chyron_title": (expert_name or "SPECIALIST APPRAISER").upper(),
-                "chyron_subtitle": (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62],
-                "chyron_badge": "HISTORY",
-                "sting_before": "",
-            },
-            "live_demo_react": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick", "chumbo"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": "TEST VERDICT",
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "brick_confessional_2": {
-                "set_name": "confessional",
-                "cast_refs": ["brick"],
-                "include_item": False,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": cast["brick"]["chyron_title"],
-                "chyron_badge": "",
-                "sting_before": "",
-            },
-            "brick_pushback": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": f"ASKING {_format_money(asking)}",
-                "chyron_badge": "HAGGLING",
-                "sting_before": "",
-            },
-            "brick_pushback_2": {
-                "set_name": "counter_wide",
-                "cast_refs": ["brick"],
-                "include_item": True,
-                "chyron_title": cast["brick"]["name"].upper(),
-                "chyron_subtitle": f"ASKING {_format_money(asking)}",
-                "chyron_badge": "COUNTER-OFFER",
-                "sting_before": "",
-            },
-            "customer_counter_2": {
-                "set_name": "counter_wide",
-                "cast_refs": ["customer"],
-                "include_item": True,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": "MEETING IN THE MIDDLE?",
-                "chyron_badge": "COUNTER-OFFER",
-                "sting_before": "",
-            },
-            "customer_final": {
-                "set_name": "counter_wide",
-                "cast_refs": ["customer"],
-                "include_item": True,
-                "chyron_title": customer_name.upper(),
-                "chyron_subtitle": "DECISION TIME",
-                "chyron_badge": "DEAL!" if deal_closed else "NO DEAL",
-                "sting_before": "",
-            },
+            "walk_in": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
+            "customer_confessional": {"set_name": "confessional", "cast_refs": ["customer"], "include_item": False, "sting_before": "blues_short"},
+            "brick_history": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "call_buddy": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "expert_inspect": {"set_name": "counter_wide", "cast_refs": ["expert"], "include_item": True, "sting_before": ""},
+            "expert_appraisal": {"set_name": "counter_wide", "cast_refs": ["expert"], "include_item": True, "sting_before": "blues_short"},
+            "brick_confessional": {"set_name": "confessional", "cast_refs": ["brick"], "include_item": False, "sting_before": ""},
+            "chumbo_hype": {"set_name": "counter_wide", "cast_refs": ["chumbo"], "include_item": True, "sting_before": "blues_short"},
+            "chumbo_confessional": {"set_name": "confessional", "cast_refs": ["chumbo"], "include_item": False, "sting_before": ""},
+            "pops_intervenes": {"set_name": "counter_wide", "cast_refs": ["pops", "chumbo"], "include_item": True, "sting_before": "blues_short"},
+            "pops_nostalgia": {"set_name": "counter_wide", "cast_refs": ["pops"], "include_item": True, "sting_before": ""},
+            "pops_confessional": {"set_name": "confessional", "cast_refs": ["pops"], "include_item": False, "sting_before": "blues_short"},
+            "brick_test_call": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "live_demo": {"set_name": "counter_wide", "cast_refs": ["chumbo", "brick"], "include_item": True, "sting_before": "blues_short"},
+            "spot_the_fake": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": "blues_short"},
+            "hard_pass": {"set_name": "counter_wide", "cast_refs": ["pops", "brick"], "include_item": True, "sting_before": ""},
+            "haggle_open": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": "blues_short"},
+            "customer_counter": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
+            "haggle": {"set_name": "counter_wide", "cast_refs": ["brick", "chumbo"], "include_item": True, "sting_before": "blues_short"},
+            "haggle_close": {"set_name": "counter_wide", "cast_refs": ["brick", "chumbo"], "include_item": True, "sting_before": "blues_short"},
+            "customer_story": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
+            "customer_react_confessional": {"set_name": "confessional", "cast_refs": ["customer"], "include_item": False, "sting_before": ""},
+            "chumbo_banter": {"set_name": "counter_wide", "cast_refs": ["chumbo", "brick"], "include_item": True, "sting_before": ""},
+            "chumbo_confessional_2": {"set_name": "confessional", "cast_refs": ["chumbo"], "include_item": False, "sting_before": ""},
+            "expert_history": {"set_name": "counter_wide", "cast_refs": ["expert"], "include_item": True, "sting_before": ""},
+            "live_demo_react": {"set_name": "counter_wide", "cast_refs": ["brick", "chumbo"], "include_item": True, "sting_before": ""},
+            "brick_confessional_2": {"set_name": "confessional", "cast_refs": ["brick"], "include_item": False, "sting_before": ""},
+            "brick_pushback": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "brick_pushback_2": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "customer_counter_2": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
+            "customer_final": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
             "exit_interview": {
                 "set_name": "parking_lot",
                 "cast_refs": ["customer"],
                 "include_item": not deal_closed,
-                "chyron_title": (
-                    f"SOLD FOR {_format_money(final_offer)}"
-                    if deal_closed
-                    else "WALKED OUT • NO DEAL"
-                ),
-                "chyron_subtitle": f"{customer_name.upper()} • OUTSIDE {self.bible['show']['shop_name']}",
-                "chyron_badge": "CASH PAID" if deal_closed else "NO DEAL",
                 "sting_before": "cash_register" if deal_closed else "blues_short",
             },
         }
 
         hydrated_shots: list[ShotSpec] = []
+        introduced_speakers: set[str] = set()
         raw_shots = raw.get("shots") or []
         for idx, rs in enumerate(raw_shots, start=1):
             beat = str(rs.get("beat", "walk_in"))
@@ -967,6 +715,37 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
 
             keyframe_prompt = f"{scene_clause} {camera}. {style}"
 
+            # Sparse real-TV chyrons: Shot 1 item+ask, first appearance of each person (name+title only),
+            # expert appraisal value, and final exit outcome. All other cuts stay clean full-frame video.
+            chyron_title = ""
+            chyron_subtitle = ""
+            chyron_badge = ""
+            if idx == 1 or beat == "walk_in":
+                chyron_title = item_name.upper()[:54]
+                chyron_subtitle = f"{customer_name.upper()} • {customer_occ.upper()}"
+                chyron_badge = f"ASKING: {_format_money(asking)}"
+                introduced_speakers.add("customer")
+            elif beat == "exit_interview":
+                chyron_title = f"SOLD FOR {_format_money(final_offer)}" if deal_closed else "NO DEAL"
+                chyron_subtitle = f"{customer_name.upper()} • OUTSIDE {self.bible['show']['shop_name']}"
+                chyron_badge = "CASH PAID" if deal_closed else "NO DEAL"
+            elif beat == "expert_appraisal" and appraised > 0:
+                chyron_title = (expert_name or "SPECIALIST APPRAISER").upper()
+                chyron_subtitle = (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62]
+                chyron_badge = f"APPRAISAL: {_format_money(appraised)}"
+                introduced_speakers.add("expert")
+            elif speaker not in introduced_speakers:
+                introduced_speakers.add(speaker)
+                if speaker in cast:
+                    chyron_title = cast[speaker]["name"].upper()
+                    chyron_subtitle = cast[speaker]["chyron_title"]
+                elif speaker == "expert":
+                    chyron_title = (expert_name or "SPECIALIST APPRAISER").upper()
+                    chyron_subtitle = (expert_cred or "INDEPENDENT HISTORIAN").upper()[:62]
+                else:
+                    chyron_title = customer_name.upper()
+                    chyron_subtitle = customer_occ.upper()[:62]
+
             hydrated_shots.append(
                 ShotSpec(
                     index=idx,
@@ -981,9 +760,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                     keyframe_prompt=keyframe_prompt,
                     include_item=bool(cfg["include_item"]),
                     cast_refs=cast_refs,
-                    chyron_title=cfg["chyron_title"],
-                    chyron_subtitle=cfg["chyron_subtitle"],
-                    chyron_badge=cfg["chyron_badge"],
+                    chyron_title=chyron_title,
+                    chyron_subtitle=chyron_subtitle,
+                    chyron_badge=chyron_badge,
                     frames=default_frames,
                     sting_before=cfg["sting_before"],
                 )

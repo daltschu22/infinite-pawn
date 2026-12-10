@@ -103,9 +103,37 @@ class EndlessProducer:
                 )
 
         self.store.set_episode_status(episode_id, "rendering")
+        t_start = time.monotonic()
         try:
             ep_dir, clips = self.renderer.render_episode_assets(script, skip_existing=skip_existing)
+            t_after_render = time.monotonic()
             final_mp4, thumb_jpg, dur = self.compositor.compose_episode(script, ep_dir, clips)
+            t_done = time.monotonic()
+            timing = {
+                "episode_id": episode_id,
+                "title": script.title,
+                "shots": len(script.shots),
+                "duration_sec": round(dur, 2),
+                "render_sec": round(t_after_render - t_start, 1),
+                "compose_sec": round(t_done - t_after_render, 1),
+                "total_sec": round(t_done - t_start, 1),
+                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            log.info(
+                "[%s] Timing summary: shots=%d video=%.1fs render=%.1fm compose=%.1fs total=%.1fm",
+                episode_id,
+                timing["shots"],
+                timing["duration_sec"],
+                timing["render_sec"] / 60.0,
+                timing["compose_sec"],
+                timing["total_sec"] / 60.0,
+            )
+            try:
+                timings_log = self.settings.data_dir / "render_timings.jsonl"
+                with timings_log.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(timing) + "\n")
+            except OSError:
+                pass
             self.store.set_episode_status(
                 episode_id,
                 "ready",

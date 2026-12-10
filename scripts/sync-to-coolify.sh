@@ -20,6 +20,11 @@
 
 set -euo pipefail
 
+PRUNE=0
+if [ "${1:-}" = "--prune" ]; then
+  PRUNE=1
+fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$ROOT_DIR/.env" ]; then
   set -a
@@ -59,11 +64,11 @@ NEEDED_TSV="$(mktemp)"
 trap 'rm -f "$TMP_JSON" "$PULLED_JSON" "$NEEDED_TSV"' EXIT
 
 # 1. Export ready local episodes + local scripted submissions list
-python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" <<'__EXPORT__'
+python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" <<'__EXPORT__'
 import json, re, sqlite3, sys
 from pathlib import Path
 
-db_path, data_dir, out_json = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+db_path, data_dir, out_json, prune_flag = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1"
 conn = sqlite3.connect(str(db_path), timeout=30)
 conn.row_factory = sqlite3.Row
 
@@ -95,7 +100,7 @@ handled_subs = [
     )
 ]
 
-out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs}), encoding="utf-8")
+out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag}), encoding="utf-8")
 print(f"Found {len(ready_eps)} ready local episode(s).")
 __EXPORT__
 
@@ -140,7 +145,8 @@ done 3< "$NEEDED_TSV"
 
 # 4. Merge ready episodes into Coolify SQLite DB (preserving votes/channel_state/submissions) & fetch pending viewer submissions
 MERGE_PY_B64="$(base64 -w0 <<'__MERGE__'
-import json, sqlite3, sys
+import json, shutil, sqlite3, sys
+from pathlib import Path
 
 payload = json.loads(sys.stdin.read())
 conn = sqlite3.connect("/data/infinite_pawn.db", timeout=30)
@@ -148,8 +154,10 @@ conn.row_factory = sqlite3.Row
 conn.execute("PRAGMA journal_mode=WAL;")
 
 upserted = 0
+keep_ids = []
 for ep in payload.get("episodes", []):
     ep_id = ep["episode_id"]
+    keep_ids.append(ep_id)
     conn.execute(
         """
         INSERT INTO episodes (
@@ -213,10 +221,25 @@ for sub in payload.get("handled_submissions", []):
         ),
     )
 
+pruned = 0
+if payload.get("prune") and keep_ids:
+    placeholders = ",".join("?" for _ in keep_ids)
+    old_rows = conn.execute(
+        f"SELECT episode_id FROM episodes WHERE episode_id NOT IN ({placeholders})",
+        keep_ids,
+    ).fetchall()
+    for r in old_rows:
+        old_id = r["episode_id"]
+        conn.execute("DELETE FROM episodes WHERE episode_id = ?", (old_id,))
+        conn.execute("DELETE FROM episode_votes WHERE episode_id = ?", (old_id,))
+        shutil.rmtree(Path("/data/episodes") / old_id, ignore_errors=True)
+        pruned += 1
+    conn.execute("DELETE FROM channel_state WHERE current_episode_id NOT IN (" + placeholders + ")", keep_ids)
+
 conn.commit()
 pending = [dict(r) for r in conn.execute("SELECT * FROM submissions WHERE status = 'pending' ORDER BY id ASC")]
 total_ready = conn.execute("SELECT COUNT(*) FROM episodes WHERE status = 'ready'").fetchone()[0]
-print(json.dumps({"upserted": upserted, "remote_ready": total_ready, "pending_submissions": pending}))
+print(json.dumps({"upserted": upserted, "pruned": pruned, "remote_ready": total_ready, "pending_submissions": pending}))
 __MERGE__
 )"
 
@@ -262,7 +285,7 @@ for sub in res.get("pending_submissions", []):
 
 conn.commit()
 print(
-    f"==> Coolify sync complete: upserted={res['upserted']} "
+    f"==> Coolify sync complete: upserted={res['upserted']} pruned={res.get('pruned', 0)} "
     f"remote_ready={res['remote_ready']} imported_submissions={imported}"
 )
 __PULL__
