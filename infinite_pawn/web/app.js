@@ -15,6 +15,34 @@ const fsIcon = document.getElementById("fs-icon");
 
 let hls = null;
 let streamAttached = false;
+let userToggledMute = false;
+
+function startPlaybackWithSound() {
+  if (!userToggledMute) {
+    player.muted = false;
+    if (player.volume === 0) player.volume = 1.0;
+  }
+  syncAudioUI();
+  const p = player.play();
+  if (p && typeof p.catch === "function") {
+    p.catch(() => {
+      // Browser autoplay policy blocked unmuted start; start muted and unmute on first interaction
+      player.muted = true;
+      syncAudioUI();
+      player.play().catch(() => {});
+      const unlock = () => {
+        if (!userToggledMute) {
+          player.muted = false;
+          if (player.volume === 0) player.volume = 1.0;
+          syncAudioUI();
+        }
+        player.play().catch(() => {});
+      };
+      document.addEventListener("pointerdown", unlock, { once: true });
+      document.addEventListener("keydown", unlock, { once: true });
+    });
+  }
+}
 
 function fmtMoney(n) {
   return "$" + Number(n || 0).toLocaleString("en-US");
@@ -63,7 +91,7 @@ function attachLiveStream(streamUrl) {
     hls.loadSource(streamUrl);
     hls.attachMedia(player);
     hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-      player.play().catch(() => {});
+      startPlaybackWithSound();
     });
     hls.on(window.Hls.Events.ERROR, (_ev, data) => {
       if (!data.fatal) return;
@@ -81,7 +109,7 @@ function attachLiveStream(streamUrl) {
   } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
     player.src = streamUrl;
     player.addEventListener("loadedmetadata", () => {
-      player.play().catch(() => {});
+      startPlaybackWithSound();
     }, { once: true });
   } else {
     emptyState.classList.remove("hidden");
@@ -123,9 +151,10 @@ async function refreshLive() {
 }
 
 muteBtn.addEventListener("click", () => {
+  userToggledMute = true;
   if (player.muted || player.volume === 0) {
     player.muted = false;
-    if (player.volume === 0) player.volume = 0.8;
+    if (player.volume === 0) player.volume = 1.0;
   } else {
     player.muted = true;
   }
@@ -134,6 +163,7 @@ muteBtn.addEventListener("click", () => {
 });
 
 volSlider.addEventListener("input", () => {
+  userToggledMute = true;
   const v = Number(volSlider.value);
   player.volume = v;
   player.muted = v === 0;
