@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>besticandois.com — Infinite Pawn</title>
+  <title>besticandois.com — Gold &amp; Aluminum Pawn</title>
   <meta name="description" content="24/7 broadcast from Gold &amp; Aluminum Pawn in Las Vegas." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,177 +22,71 @@
           <span class="brand-sub">Gold &amp; Aluminum Pawn</span>
         </span>
       </a>
-      <div class="app-bar-status">
-        <span id="pill-live" class="status-chip">
-          <span class="live-dot" aria-hidden="true"></span>
-          <span class="status-label">Standing by</span>
-        </span>
-      </div>
+      <span id="pill-live" class="status-chip">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span class="status-label">Standing by</span>
+      </span>
     </div>
   </header>
 
   <main class="page">
-    <section class="primary-col">
-      <div class="player-shell">
-        <video
-          id="tv-player"
-          playsinline
-          autoplay
-          muted
-          controls
-          controlsList="nodownload noplaybackrate"
-          disablePictureInPicture
-          oncontextmenu="return false;"
-        ></video>
-        <div id="tv-empty" class="player-empty hidden">
-          <span class="material-symbols-rounded empty-icon" aria-hidden="true">tv_off</span>
-          <h2>Channel standing by</h2>
-          <p>Next deal starts shortly.</p>
+    <div class="player-shell">
+      <video
+        id="tv-player"
+        playsinline
+        autoplay
+        muted
+        controls
+        controlsList="nodownload noplaybackrate"
+        disablePictureInPicture
+        oncontextmenu="return false;"
+      ></video>
+      <div id="tv-empty" class="player-empty hidden">
+        <span class="material-symbols-rounded empty-icon" aria-hidden="true">tv_off</span>
+        <h2>Channel standing by</h2>
+        <p>Next deal starts shortly.</p>
+      </div>
+    </div>
+
+    <section class="now-playing">
+      <div class="now-meta">
+        <div class="kicker-row">
+          <span id="mode-tag" class="meta-badge live-tag">Live</span>
+          <span id="verdict-pill" class="meta-badge hidden"></span>
+          <span id="up-next-box" class="up-next-inline"></span>
+          <button id="back-live-btn" class="m3-btn m3-btn-filled hidden" type="button">
+            <span class="material-symbols-rounded" aria-hidden="true">sensors</span>
+            <span>Back to live</span>
+          </button>
         </div>
+        <h1 id="now-title" class="watch-title">Waiting for broadcast…</h1>
+        <p id="now-sub" class="watch-sub">Gold &amp; Aluminum Pawn · Las Vegas</p>
       </div>
 
-      <section class="watch-header">
-        <div class="watch-top">
-          <div class="watch-kicker">
-            <span id="mode-tag" class="meta-badge">Live</span>
-            <span id="verdict-pill" class="meta-badge hidden"></span>
-            <span id="submitter-pill" class="meta-badge hidden"></span>
-            <span id="up-next-box" class="up-next-inline"></span>
-          </div>
-          <h1 id="now-title" class="watch-title">Waiting for broadcast…</h1>
-          <p id="now-sub" class="watch-sub">Continuous deals from Gold &amp; Aluminum Pawn in Las Vegas.</p>
+      <div id="deal-strip" class="price-metrics hidden">
+        <div class="metric">
+          <span class="metric-label">Asking</span>
+          <span id="strip-ask" class="metric-val">$0</span>
         </div>
-
-        <div class="action-row">
-          <div id="deal-strip" class="price-metrics hidden">
-            <div class="metric">
-              <span class="metric-label">Asking</span>
-              <span id="strip-ask" class="metric-val">$0</span>
-            </div>
-            <span class="metric-sep" aria-hidden="true">/</span>
-            <div class="metric">
-              <span class="metric-label">Appraised</span>
-              <span id="strip-appraised" class="metric-val">—</span>
-            </div>
-            <span class="metric-sep" aria-hidden="true">/</span>
-            <div class="metric metric-accent">
-              <span class="metric-label">Offer</span>
-              <span id="strip-offer" class="metric-val">$0</span>
-            </div>
-          </div>
-
-          <div class="toolbar">
-            <button id="back-live-btn" class="m3-btn m3-btn-filled hidden" type="button">
-              <span class="material-symbols-rounded" aria-hidden="true">sensors</span>
-              <span>Live</span>
-            </button>
-            <button id="script-toggle-btn" class="m3-btn m3-btn-tonal hidden" type="button">
-              <span class="material-symbols-rounded" aria-hidden="true">description</span>
-              <span>Transcript</span>
-            </button>
-            <button id="share-btn" class="m3-btn m3-btn-tonal hidden" type="button">
-              <span class="material-symbols-rounded" aria-hidden="true">share</span>
-              <span id="share-label">Share</span>
-            </button>
-          </div>
+        <span class="metric-sep" aria-hidden="true">/</span>
+        <div class="metric">
+          <span class="metric-label">Value</span>
+          <span id="strip-appraised" class="metric-val">—</span>
         </div>
-
-        <div id="vote-row" class="vote-row hidden" aria-label="Rate this deal">
-          <button class="vote-chip" data-vote="robbery" type="button">
-            <span class="material-symbols-rounded" aria-hidden="true">gavel</span>
-            <span>Lowball</span>
-            <span id="vote-robbery" class="vote-count">0</span>
-          </button>
-          <button class="vote-chip" data-vote="fair_deal" type="button">
-            <span class="material-symbols-rounded" aria-hidden="true">handshake</span>
-            <span>Fair deal</span>
-            <span id="vote-fair_deal" class="vote-count">0</span>
-          </button>
-          <button class="vote-chip" data-vote="call_buddy" type="button">
-            <span class="material-symbols-rounded" aria-hidden="true">call</span>
-            <span>Call a buddy</span>
-            <span id="vote-call_buddy" class="vote-count">0</span>
-          </button>
+        <span class="metric-sep" aria-hidden="true">/</span>
+        <div class="metric metric-accent">
+          <span class="metric-label">Offer</span>
+          <span id="strip-offer" class="metric-val">$0</span>
         </div>
-      </section>
-
-      <section id="script-drawer" class="m3-card transcript-card hidden">
-        <div class="card-head">
-          <h2>Deal transcript &amp; notes</h2>
-          <button id="script-close-btn" class="icon-btn" type="button" aria-label="Close transcript">
-            <span class="material-symbols-rounded" aria-hidden="true">close</span>
-          </button>
-        </div>
-        <div id="trivia-box" class="trivia-notes hidden"></div>
-        <ol id="transcript-list" class="transcript-list"></ol>
-      </section>
-
-      <section class="archive-section">
-        <div class="section-head">
-          <h2>Recent episodes</h2>
-          <span id="archive-count" class="muted-label">0 episodes</span>
-        </div>
-        <div id="episode-grid" class="episode-grid"></div>
-      </section>
+      </div>
     </section>
 
-    <aside class="rail">
-      <section class="m3-card">
-        <div class="card-head">
-          <h2>Shop ledger</h2>
-          <span class="muted-label">Register</span>
-        </div>
-        <div class="ledger-grid">
-          <div class="ledger-stat">
-            <span class="metric-label">Spent</span>
-            <strong id="stat-spent">$0</strong>
-          </div>
-          <div class="ledger-stat">
-            <span class="metric-label">Avg discount</span>
-            <strong id="stat-discount">0%</strong>
-          </div>
-          <div class="ledger-stat">
-            <span class="metric-label">Deals / Walks</span>
-            <strong id="stat-deals">0 / 0</strong>
-          </div>
-        </div>
-        <div class="sub-label">Recent purchases</div>
-        <ul id="inventory-list" class="inventory-list"></ul>
-      </section>
-
-      <section class="m3-card">
-        <div class="card-head">
-          <h2>Pitch an item</h2>
-          <span class="muted-label">Counter queue</span>
-        </div>
-        <p class="card-desc">Suggest an object for a future walk-in segment.</p>
-        <form id="submit-form" class="m3-form">
-          <label class="field">
-            <span>Item</span>
-            <input id="input-item" name="item_name" required minlength="3" maxlength="120" placeholder="e.g. 1966 Shelby prototype steering wheel" />
-          </label>
-          <div class="field-row">
-            <label class="field">
-              <span>Asking ($)</span>
-              <input id="input-price" name="asking_price" type="number" min="1" max="100000000" value="5000" required />
-            </label>
-            <label class="field">
-              <span>Your name</span>
-              <input id="input-by" name="submitted_by" maxlength="48" placeholder="Optional" />
-            </label>
-          </div>
-          <label class="field">
-            <span>Backstory (optional)</span>
-            <textarea id="input-notes" name="notes" rows="2" maxlength="300" placeholder="Where it came from or why it's rare"></textarea>
-          </label>
-          <button class="m3-btn m3-btn-filled full-width" type="submit">
-            <span class="material-symbols-rounded" aria-hidden="true">add_circle</span>
-            <span>Submit to counter</span>
-          </button>
-          <div id="submit-feedback" class="form-feedback" role="status"></div>
-        </form>
-      </section>
-    </aside>
+    <section id="archive-section" class="archive-section hidden">
+      <div class="section-head">
+        <h2>Recent episodes</h2>
+      </div>
+      <div id="episode-grid" class="episode-grid"></div>
+    </section>
   </main>
 
   <footer class="footer">
