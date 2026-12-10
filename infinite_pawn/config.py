@@ -125,6 +125,7 @@ class Settings:
     enable_iptv: bool = False
     enable_vod: bool = False
     enable_submissions: bool = False
+    enable_legacy_api: bool = False
 
     # Optional Coolify live-broadcast publisher
     coolify_ssh: str = ""
@@ -205,6 +206,7 @@ class Settings:
             enable_iptv=_env_bool("PAWN_ENABLE_IPTV", False),
             enable_vod=_env_bool("PAWN_ENABLE_VOD", False),
             enable_submissions=_env_bool("PAWN_ENABLE_SUBMISSIONS", False),
+            enable_legacy_api=_env_bool("PAWN_ENABLE_LEGACY_API", False),
             coolify_ssh=os.environ.get("PAWN_COOLIFY_SSH", "").strip(),
             coolify_app_uuid=os.environ.get("PAWN_COOLIFY_APP_UUID", "").strip(),
             coolify_auto_sync=_env_bool("PAWN_COOLIFY_AUTO_SYNC", False),

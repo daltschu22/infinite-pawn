@@ -10,8 +10,8 @@ import tempfile
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -56,7 +56,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     broadcaster = LiveBroadcastChannel(cfg, store)
     broadcaster.start()
 
-    app = FastAPI(title="Infinite Pawn TV", version="0.1.0")
+    app = FastAPI(
+        title="Infinite Pawn TV",
+        version="0.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        return response
+
+    def _require_legacy_api() -> None:
+        if not cfg.enable_legacy_api:
+            raise HTTPException(status_code=404, detail="Not found")
 
     if cfg.web_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(cfg.web_dir)), name="static")
@@ -74,12 +93,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
         counts = store.count_by_status()
-        return {"ok": True, "ready": counts.get("ready", 0), "scripted": counts.get("scripted", 0)}
+        return {"ok": True, "ready": counts.get("ready", 0)}
 
     @app.get("/api/live")
-    def api_live() -> dict[str, Any]:
+    def api_live() -> JSONResponse:
         """Read-only now-playing metadata synchronized to the live HLS broadcast stream."""
-        return broadcaster.now_playing()
+        return JSONResponse(
+            broadcaster.now_playing(),
+            headers={"Cache-Control": "public, max-age=2, s-maxage=2"},
+        )
 
     @app.get("/live/stream.m3u8")
     def live_stream_m3u8() -> PlainTextResponse:
@@ -95,18 +117,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/live/seg/{seq}.ts")
     def live_stream_segment(seq: int) -> FileResponse:
-        """Serve a single active live-window MPEG-TS segment."""
+        """Serve a single active live-window MPEG-TS segment (edge-cacheable for 30s)."""
         seg_path = broadcaster.resolve_segment(seq)
         if seg_path is None:
             raise HTTPException(status_code=404, detail="Segment expired or unavailable")
         return FileResponse(
             str(seg_path),
             media_type="video/mp2t",
-            headers={"Cache-Control": "private, max-age=30"},
+            headers={"Cache-Control": "public, max-age=30, s-maxage=30, immutable"},
         )
 
     @app.get("/api/status")
     def api_status() -> dict[str, Any]:
+        _require_legacy_api()
         try:
             mode_info = spark_mode.status()
         except Exception as exc:
@@ -121,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/channel")
     def api_channel() -> dict[str, Any]:
         """Monotonic synchronized continuous cable-TV clock across all viewers."""
+        _require_legacy_api()
         now = time.time()
         cur, offset, nxt, playlist_count = store.advance_channel_state(now)
         rendering = store.list_episodes(status="rendering", limit=3)
@@ -188,6 +212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/episodes")
     def api_episodes(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+        _require_legacy_api()
         eps = store.list_episodes(status=status, limit=min(200, max(1, limit)))
         return {
             "episodes": [
@@ -213,6 +238,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/episodes/{episode_id}")
     def api_episode_detail(episode_id: str) -> dict[str, Any]:
+        _require_legacy_api()
         ep = store.get_episode(episode_id)
         if not ep:
             raise HTTPException(status_code=404, detail="Episode not found")
@@ -229,6 +255,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/episodes/{episode_id}/vote")
     def api_episode_vote(episode_id: str, req: VoteRequest) -> dict[str, Any]:
+        _require_legacy_api()
         ep = store.get_episode(episode_id)
         if not ep:
             raise HTTPException(status_code=404, detail="Episode not found")
@@ -258,6 +285,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/episodes/{episode_id}/thumb")
     def api_episode_thumb(episode_id: str) -> FileResponse:
+        _require_legacy_api()
         ep = store.get_episode(episode_id)
         tpath = _resolve_thumb(ep) if ep else None
         if not tpath:
@@ -266,15 +294,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/ledger")
     def api_ledger() -> dict[str, Any]:
+        _require_legacy_api()
         return store.shop_ledger()
 
     @app.get("/api/submissions")
     def api_submissions() -> dict[str, Any]:
+        _require_legacy_api()
         subs = store.list_submissions(limit=30)
         return {"submissions": [s.__dict__ for s in subs]}
 
     @app.post("/api/submit")
     def api_submit(req: SubmissionRequest) -> dict[str, Any]:
+        _require_legacy_api()
         if not cfg.enable_submissions:
             raise HTTPException(status_code=403, detail="Viewer submissions are currently closed")
         sub = store.add_submission(
