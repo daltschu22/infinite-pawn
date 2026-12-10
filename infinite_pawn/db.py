@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -148,7 +149,14 @@ class Store:
                 choices.remove(history[0][1])
             first = random.choice(choices)
             others = [cue for cue in cues if cue != first]
-            second = random.choice(others) if others else first
+            second = first
+            if others:
+                endings = Counter(row[1] for row in history)
+                least = min(endings[cue] for cue in others)
+                choices = [cue for cue in others if endings[cue] == least]
+                if history and len(choices) > 1 and history[0][1] in choices:
+                    choices.remove(history[0][1])
+                second = random.choice(choices)
             conn.execute("""INSERT INTO episode_beds VALUES (?, ?, ?) ON CONFLICT(episode_id)
                             DO UPDATE SET first_cue=excluded.first_cue, second_cue=excluded.second_cue""",
                          (episode_id, first, second))
