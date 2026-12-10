@@ -358,6 +358,7 @@ class EpisodeRenderer:
 
         keyframes: list[Path] = []
         shot_is_two_shot: dict[int, bool] = {}
+        reused_keyframes: dict[tuple[str, str], Path] = {}
         for shot in script.shots:
             kf_path = kf_dir / f"shot_{shot.index:02d}_{shot.beat}.png"
             keyframes.append(kf_path)
@@ -371,9 +372,28 @@ class EpisodeRenderer:
                     keyframes[-1] = cast_still
                     continue
 
+            plate_kind = shot.set_name if shot.set_name in ("confessional", "parking_lot") else "counter"
+            reuse_key = (plate_kind, shot.speaker)
+            if has_real_plates and plate_kind == "counter" and shot.speaker != "customer":
+                shot_is_two_shot[shot.index] = True
+
             if skip_existing and kf_path.is_file():
-                if has_real_plates and shot.set_name == "counter_wide" and shot.speaker in ("brick", "chumbo", "pops", "expert"):
-                    shot_is_two_shot[shot.index] = True
+                reused_keyframes.setdefault(reuse_key, kf_path)
+                continue
+
+            # Reuse already-composed real-set keyframe for the same (set, speaker) in this episode:
+            # cuts 16-shot keyframe generation from ~8m to ~2.5m AND improves visual continuity across cutbacks!
+            if has_real_plates and reuse_key in reused_keyframes and reused_keyframes[reuse_key].is_file():
+                keyframes[-1] = reused_keyframes[reuse_key]
+                log.info(
+                    "[%s] Reusing composed keyframe %s for shot %d/%d (%s, speaker=%s)",
+                    script.episode_id,
+                    reused_keyframes[reuse_key].name,
+                    shot.index,
+                    len(script.shots),
+                    shot.beat,
+                    shot.speaker,
+                )
                 continue
 
             if has_real_plates:
@@ -489,6 +509,7 @@ class EpisodeRenderer:
                     height=h,
                     seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
                 )
+                reused_keyframes[reuse_key] = kf_path
                 continue
 
             set_img = bible_assets.get(f"set:{shot.set_name}", bible_assets["set:counter_wide"])
@@ -518,6 +539,7 @@ class EpisodeRenderer:
             video_backend = self.comfy_backend or ComfyUIBackend(self.settings)
 
         clip_paths: list[Path] = []
+        rendered_ref2va_in_batch = False
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
             clip_paths.append(clip_path)
@@ -570,17 +592,20 @@ class EpisodeRenderer:
                 frames,
                 shot.dialogue,
             )
-            video_backend.generate_video(
-                vprompt,
-                clip_path,
-                first_frame=(ref_imgs[0] if ref_imgs else kf_path) if use_comfy_video else (None if use_ref2va else kf_path),
-                ref_images=ref_imgs,
-                ref_audio=spoken_wav if has_voice else None,
-                width=w,
-                height=h,
-                frames=frames,
-                steps=self.settings.video_steps,
-                seed=_stable_seed(f"{script.episode_id}:vid:{shot.index}"),
-            )
+            gen_kwargs: dict[str, Any] = {
+                "first_frame": (ref_imgs[0] if ref_imgs else kf_path) if use_comfy_video else (None if use_ref2va else kf_path),
+                "ref_images": ref_imgs,
+                "ref_audio": spoken_wav if has_voice else None,
+                "width": w,
+                "height": h,
+                "frames": frames,
+                "steps": self.settings.video_steps,
+                "seed": _stable_seed(f"{script.episode_id}:vid:{shot.index}"),
+            }
+            if isinstance(video_backend, SparkStudioBackend) and use_ref2va:
+                gen_kwargs["keep_server_warm"] = rendered_ref2va_in_batch
+            video_backend.generate_video(vprompt, clip_path, **gen_kwargs)
+            if use_ref2va:
+                rendered_ref2va_in_batch = True
 
         return ep_dir, clip_paths

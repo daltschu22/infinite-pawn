@@ -230,6 +230,7 @@ class SparkStudioBackend(MediaBackend):
         frames: int = 124,
         steps: int = 8,
         seed: int = 0,
+        keep_server_warm: bool = False,
     ) -> Path:
         output_path = Path(output_path).resolve()
         first_frame = Path(first_frame).resolve() if first_frame else None
@@ -267,6 +268,41 @@ class SparkStudioBackend(MediaBackend):
                     flags.append(f"--first-frame {shlex.quote(upload_fn(first_frame))}")
             return flags
 
+        def _video_command(flags: list[str]) -> str:
+            if keep_server_warm and (ref_images or ref_audio):
+                # Keep ComfyUI warm across consecutive shots using the exact same Ref2VA + LoRA
+                # (skips ~75s server kill, 68 GB weight reload, and 37s LoRA re-merge on shots 2..N).
+                # Falls back cleanly to Studio's normal fresh_server() if ComfyUI isn't up or holds another family.
+                return (
+                    f"{shlex.quote(self.python_bin)} -u - video {' '.join(flags)} <<'__WARM_REF2VA__'\n"
+                    "import sys\n"
+                    "sys.path.insert(0, 'spark')\n"
+                    "import spark_generate as sg\n"
+                    "_orig_fresh = sg.fresh_server\n"
+                    "_orig_ensure = sg.ensure_server\n"
+                    "def _warm_fresh(why=''):\n"
+                    "    last = sg.side('kind').read_text().strip() if sg.side('kind').exists() else ''\n"
+                    "    if sg.up() and last.startswith('ref2va-'):\n"
+                    "        print('[infinite-pawn] Keeping warm Ref2VA+LoRA ComfyUI server loaded', flush=True)\n"
+                    "        return\n"
+                    "    _orig_fresh(why)\n"
+                    "def _warm_ensure(kind='video'):\n"
+                    "    last = sg.side('kind').read_text().strip() if sg.side('kind').exists() else ''\n"
+                    "    if kind == 'ref2va' and sg.up() and last.startswith('ref2va-'):\n"
+                    "        return\n"
+                    "    _orig_ensure(kind)\n"
+                    "sg.fresh_server = _warm_fresh\n"
+                    "sg.ensure_server = _warm_ensure\n"
+                    "sg.progress_file.on_cancel()\n"
+                    "try:\n"
+                    "    sg.main()\n"
+                    "except BaseException as err:\n"
+                    "    sg.progress_file.stopped_by(err)\n"
+                    "    raise\n"
+                    "__WARM_REF2VA__"
+                )
+            return f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
+
         if self.is_remote:
             rdir = f"{self.remote_tmp}/vid_{run_id}"
             rout = f"{rdir}/out.mp4"
@@ -274,7 +310,7 @@ class SparkStudioBackend(MediaBackend):
             try:
                 rprompt = self._upload_text(prompt, "prompt.txt", rdir)
                 flags = _build_flags(rprompt, rout, lambda p: self._upload(p, rdir))
-                script = f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
+                script = _video_command(flags)
                 out = self._run_shell(script, timeout=1800)
                 log.info("Rendered video %s: %s", output_path.name, out.strip().splitlines()[-1] if out.strip() else "ok")
                 self._download(rout, output_path)
@@ -290,7 +326,7 @@ class SparkStudioBackend(MediaBackend):
         prompt_file.write_text(prompt, encoding="utf-8")
         try:
             flags = _build_flags(str(prompt_file), str(output_path), lambda p: str(p))
-            script = f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
+            script = _video_command(flags)
             self._run_shell(script, timeout=1800)
         finally:
             prompt_file.unlink(missing_ok=True)

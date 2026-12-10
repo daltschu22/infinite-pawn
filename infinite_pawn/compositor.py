@@ -566,11 +566,13 @@ class EpisodeCompositor:
                 f"aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
                 f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}"
             )
+            # Gentle broadcast lavalier EQ on generated speech: removes low rumble & neural 3.4kHz metallic/reverb sheen
+            speech_eq = "highpass=f=80,equalizer=f=3400:t=q:w=1.4:g=-2.5,lowpass=f=12000"
             if sting_path and sting_path.is_file():
                 cmd += ["-i", str(sting_path)]
                 if has_audio:
                     afilter = (
-                        "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
+                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,{speech_eq},"
                         "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo[speech];"
                         "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
                         f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
@@ -584,7 +586,7 @@ class EpisodeCompositor:
             else:
                 if has_audio:
                     afilter = (
-                        "[0:a]aresample=44100,aformat=channel_layouts=stereo,"
+                        f"[0:a]aresample=44100,aformat=channel_layouts=stereo,{speech_eq},"
                         f"loudnorm=I=-16:TP=-1.5:LRA=11,{audio_tail}[aout]"
                     )
                 else:
