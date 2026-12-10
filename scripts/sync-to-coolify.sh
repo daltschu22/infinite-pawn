@@ -104,9 +104,9 @@ out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": ha
 print(f"Found {len(ready_eps)} ready local episode(s).")
 __EXPORT__
 
-# 2. Query existing media sizes inside container to avoid re-uploading unchanged files
+# 2. Query published revisions and sizes to skip unchanged media, including on re-renders.
 REMOTE_SIZES="$(ssh -o BatchMode=yes "$COOLIFY_SSH" "$DOCKER_CMD exec -i '$CID' python3 -" <<'__SIZES__'
-import json
+import json, sqlite3
 from pathlib import Path
 root = Path("/data/episodes")
 sizes = {}
@@ -118,7 +118,9 @@ if root.is_dir():
             p = ep_dir / fname
             if p.is_file():
                 sizes[f"{ep_dir.name}/{fname}"] = p.stat().st_size
-print(json.dumps(sizes))
+with sqlite3.connect("/data/infinite_pawn.db") as conn:
+    revisions = dict(conn.execute("SELECT episode_id, rendered_at FROM episodes WHERE status = 'ready'"))
+print(json.dumps({"sizes": sizes, "revisions": revisions}))
 __SIZES__
 )"
 
@@ -129,9 +131,10 @@ bundle = json.loads(open(sys.argv[1], encoding="utf-8").read())
 remote = json.loads(sys.argv[2] or "{}")
 for ep in bundle["episodes"]:
     ep_id = ep["episode_id"]
-    if remote.get(f"{ep_id}/episode.mp4") != ep["_local_mp4_size"]:
+    revised = remote["revisions"].get(ep_id) != ep.get("rendered_at")
+    if revised or remote["sizes"].get(f"{ep_id}/episode.mp4") != ep["_local_mp4_size"]:
         print(f"{ep_id}\tepisode.mp4\t{ep['_local_mp4']}")
-    if ep["_local_thumb"] and remote.get(f"{ep_id}/thumbnail.jpg") != ep["_local_thumb_size"]:
+    if ep["_local_thumb"] and (revised or remote["sizes"].get(f"{ep_id}/thumbnail.jpg") != ep["_local_thumb_size"]):
         print(f"{ep_id}\tthumbnail.jpg\t{ep['_local_thumb']}")
 __NEEDED__
 

@@ -261,6 +261,12 @@ def create_studio_app(
                 raise HTTPException(status_code=409, detail="Only a failed batch can be retried")
             return {"queued": True}
 
+        @app.post("/api/studio/batches/{batch_id}/episodes/{episode_id}/retry", status_code=202)
+        def retry_episode(batch_id: UUID, episode_id: str) -> dict[str, bool]:
+            if not jobs.retry_episode(str(batch_id), episode_id):
+                raise HTTPException(status_code=409, detail="Only a failed episode in this batch can be retried")
+            return {"queued": True}
+
     @app.get("/api/studio/overview")
     def api_studio_overview() -> dict[str, Any]:
         counts, batches = jobs.overview() if jobs is not None else (store.count_by_status(), None)
@@ -351,6 +357,7 @@ def create_studio_app(
         limit = min(500, max(1, limit))
         eps = store.list_episodes(status=status or None, limit=limit + 1, offset=max(0, offset), search=search)
         out = []
+        failed = jobs.failed_members() if jobs and any(e.status == "failed" for e in eps[:limit]) else {}
         for e in eps[:limit]:
             ep_dir = cfg.episodes_dir / e.episode_id
             mp4 = Path(e.video_path) if e.video_path else (ep_dir / "episode.mp4")
@@ -359,10 +366,12 @@ def create_studio_app(
             has_thumb = thumb.is_file() or (ep_dir / "refs" / "item.png").is_file()
             shots_count = 0
             archetype = ""
+            deal_type = "sale"
             try:
                 sdata = json.loads(e.script_json)
                 shots_count = len(sdata.get("shots") or [])
                 archetype = str(sdata.get("archetype") or "")
+                deal_type = sdata.get("deal_type", "sale")
             except Exception:
                 pass
             out.append(
@@ -378,10 +387,12 @@ def create_studio_app(
                     "duration_sec": round(e.duration_sec or 0.0, 2),
                     "shots": shots_count,
                     "archetype": archetype,
+                    "deal_type": deal_type,
                     "mp4_bytes": mp4_bytes,
                     "has_video": mp4.is_file(),
                     "has_thumb": has_thumb,
                     "error": e.error,
+                    "retry": failed.get(e.episode_id),
                     "created_at": e.created_at,
                     "rendered_at": e.rendered_at,
                 }

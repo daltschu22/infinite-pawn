@@ -14,7 +14,7 @@ from .backends import create_backend
 from .compositor import EpisodeCompositor
 from .config import Settings
 from .db import Store
-from .media_library import archive_episode
+from .media_library import archive_episode, render_workspace
 from .models import EpisodeScript
 from .renderer import EpisodeRenderer
 from .spark_mode import SparkModeClient
@@ -106,12 +106,19 @@ class EndlessProducer:
                     f"not '{self.settings.spark_video_mode}' (set PAWN_SPARK_AUTO_SWITCH=true to switch automatically)"
                 )
 
-        self.store.set_episode_status(episode_id, "rendering")
+        active = self.settings.episodes_dir / episode_id
+        published = active.is_symlink() or bool(rec.video_path and (active / "episode.mp4").is_file())
+        if active.is_symlink() and not (active / "episode.mp4").is_file():
+            raise RuntimeError(f"Published episode is unavailable at {active}")
+        if not published:
+            self.store.set_episode_status(episode_id, "rendering")
         t_start = time.monotonic()
         try:
-            ep_dir, clips = self.renderer.render_episode_assets(script, skip_existing=skip_existing)
-            t_after_render = time.monotonic()
-            final_mp4, thumb_jpg, dur = self.compositor.compose_episode(script, ep_dir, clips)
+            with render_workspace(active, published=published, reuse=skip_existing) as work:
+                ep_dir, clips = self.renderer.render_episode_assets(script, skip_existing=skip_existing, episode_dir=work)
+                t_after_render = time.monotonic()
+                video, thumb, dur = self.compositor.compose_episode(script, ep_dir, clips)
+            final_mp4, thumb_jpg = active / video.name, active / thumb.name
             t_done = time.monotonic()
             timing = {
                 "episode_id": episode_id,
@@ -139,7 +146,7 @@ class EndlessProducer:
             except OSError:
                 pass
             if self.settings.library_dir is not None:
-                archive_episode(ep_dir, self.settings.library_dir)
+                archive_episode(active, self.settings.library_dir)
             self.store.set_episode_status(
                 episode_id,
                 "ready",
@@ -151,7 +158,8 @@ class EndlessProducer:
             return str(final_mp4), dur
         except Exception as exc:
             log.exception("Failed rendering %s", episode_id)
-            self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
+            if not published:
+                self.store.set_episode_status(episode_id, "failed", error=str(exc)[:1000])
             raise
 
     def _maybe_sync_coolify(self) -> None:

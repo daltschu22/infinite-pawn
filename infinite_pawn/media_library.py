@@ -1,8 +1,38 @@
 """Publish a completed episode directory and keep existing catalog paths valid."""
 
+from contextlib import contextmanager
+import filecmp
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+
+
+@contextmanager
+def render_workspace(active: Path, *, published: bool, reuse: bool):
+    """Build revisions on Scratch and commit the validated video by same-filesystem rename."""
+    if not published:
+        yield active
+        return
+    destination = active.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix=".render-", dir=active.parent) as tmp:
+        work = Path(tmp) / active.name
+        work.mkdir()
+        if reuse:
+            for folder in ("clips", "keyframes", "refs", "voices"):
+                if (destination / folder).is_dir():
+                    shutil.copytree(destination / folder, work / folder)
+        yield work
+        # The compositor has finished and checked both streams. Keep the current MP4
+        # available even if this NAS transfer is interrupted or the disk fills up.
+        with tempfile.TemporaryDirectory(prefix=".publish-", dir=destination) as pending:
+            candidate = Path(pending) / "episode.mp4"
+            shutil.copy2(work / "episode.mp4", candidate)
+            if not filecmp.cmp(work / "episode.mp4", candidate, shallow=False):
+                raise OSError("Replacement video failed transfer verification")
+            subprocess.run(["rsync", "-rltc", "--delay-updates", "--exclude=/episode.mp4", "--",
+                            f"{work}/", f"{destination}/"], check=True)
+            candidate.replace(destination / "episode.mp4")
 
 
 def archive_episode(source: Path, library: Path) -> None:

@@ -24,7 +24,7 @@ SYSTEM_PROMPT = """You are the head writer for "INFINITE PAWN" (besticandois.com
 STYLE & TONE:
 - Study real Pawn Stars: it is NOT just absurd/cursed memes. Half the charm is genuinely fascinating, rare, cool, or oddly specific historical/vintage items — mixed with sharp pawn-shop economics, colorful Las Vegas characters, real back-and-forth haggling, dry humor, and occasional surprises.
 - Draw from rich variety: Cold War & Space Race artifacts, golden-era Las Vegas casino memorabilia, Victorian/1800s brass tools & maritime instruments, rare 1970s–90s prototype electronics/arcade gear, Hollywood stunt/movie props, antique musical instruments, sports & motorsport history, obscure Americana, rare first editions, AND occasional wildly bizarre oddities.
-- Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and Brick still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes Brick buys it, sometimes the seller walks out!
+- Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and the buyer still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes the shop buys it, sometimes the seller walks out!
 - Let the staff sound like people who work together: Brick knows the history, Hoss knows what will sell, Chumbo gets curious, and Pops watches what they spend. An ordinary deal can stay between two people.
 
 CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
@@ -349,6 +349,92 @@ CUSTOMER_DEMOGRAPHICS = [
 ]
 
 
+# Older scripts use cast names in beat IDs. The writer sees the work being done at the counter.
+_OUTLINE_ROLES = {"brick": "buyer", "rick": "buyer", "chumbo": "coworker", "chumlee": "coworker",
+                  "pops": "veteran", "old man": "veteran"}
+
+
+def _outline(text: str) -> str:
+    return re.sub(r"(?<![a-z])(?:brick|rick|chumbo|chumlee|pops|old man)(?![a-z])",
+                  lambda m: _OUTLINE_ROLES[m[0].lower()], text, flags=re.I)
+
+
+_LEGACY_BEATS = {_outline(beat): beat for arch in EPISODE_ARCHETYPES for beat, _, _ in arch["beats"]}
+
+
+def _negotiation_lines(shots: list[dict], cast: dict) -> tuple[int, list[int]]:
+    staff = [i for i, shot in enumerate(shots) if shot.get("speaker") in cast]
+    if not staff:
+        raise ValueError("The deal needs a shop employee at the counter")
+    close = next((i for i in reversed(staff) if shots[i]["beat"] in ("haggle_close", "hard_pass")), staff[-1])
+    # Include a seller who names the agreed price immediately before the handshake.
+    start = close - 1 if close and shots[close - 1]["beat"] == "customer_final" else close
+    bidding = {"haggle", "haggle_open", "customer_counter", "customer_counter_2", "customer_final",
+               "buyer_pushback", "buyer_pushback_2", "brick_pushback", "brick_pushback_2"}
+    return close, [i for i, shot in enumerate(shots) if i >= start or shot["beat"] in bidding]
+
+
+_PRICE_TOKENS = {"[OFFER]": "final_offer", "[ASK]": "asking_price", "[VALUE]": "appraised_value"}
+_OTHER_AMOUNT = re.compile(
+    r"\d|[$£€]|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    r"sixteen|seventeen|eighteen|nineteen|twenty|thirty|"
+    r"forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|grand|million|half|zero|one (?:dollar|buck))\b", re.I
+)
+
+
+_QUANTITY = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
+    r"seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)"
+    r"[- ](?:days?|weeks?|months?|years?|hours?|percent)\b", re.I
+)
+_BID = re.compile(r"\[(BID|COUNTER|COST):(\d{1,9})\]")
+_PRICE_FORMAT = (
+    "Use [OFFER] for the actual final offer, [ASK] for the original ask and [VALUE] for the appraisal. "
+    "Use [BID:amount] for each earlier shop bid and its echoes, [COUNTER:amount] for a seller counter, "
+    "and [COST:amount] for unrelated costs, with whole digits inside the brackets. "
+    "Build a plausible negotiation leading to the final offer. The shop must be able to honor its earlier bids. "
+    "On the final shop line name [OFFER] if positive. Label every spoken cash amount in the negotiation and exit. "
+    "REPLACE the spoken amounts inline; a tag appended after the sentence does not count. Example for a $200 "
+    "final price: buyer 'I could start at [BID:100].', seller 'Could you do [COUNTER:300]?', buyer "
+    "'Best I can do is [OFFER].', seller 'I can live with that.' Other quantities can keep their units."
+)
+
+
+def _valid_price_line(text: str, final_shop_line: bool, offer: int) -> bool:
+    if final_shop_line and offer > 0 and "[OFFER]" not in text:
+        return False
+    if any(kind == "BID" and int(amount) > offer for kind, amount in _BID.findall(text)):
+        return False
+    remainder = _BID.sub("", text)
+    for token in _PRICE_TOKENS:
+        remainder = remainder.replace(token, "")
+    return not (_OTHER_AMOUNT.search(_QUANTITY.sub("", remainder)) or "[" in remainder or "]" in remainder)
+
+
+def _bind_prices(raw: dict, cast: dict) -> None:
+    shots = raw["shots"]
+    close, negotiation = _negotiation_lines(shots, cast)
+    offer = int(raw["final_offer"])
+    for shot in shots:
+        # Some writers annotate a fixed slot with its value. The catalog still owns that value.
+        text = re.sub(r"\[(OFFER|ASK|VALUE):\s*\$?[\d,]+\]", r"[\1]", shot["dialogue"], flags=re.I)
+        shot["dialogue"] = re.sub(r"\[(BID|COUNTER|COST):\s*\$?([\d,]+)\]",
+                                 lambda m: "[" + m[1].upper() + ":" + m[2].replace(",", "") + "]", text, flags=re.I)
+    if raw.get("deal_closed") and offer <= 0:
+        raise ValueError("An accepted deal needs a positive final offer")
+    invalid = [i for i in negotiation if not _valid_price_line(shots[i]["dialogue"], i == close, offer)]
+    if invalid:
+        raise ValueError(f"Correct the price or placeholder in shots {[i + 1 for i in invalid]}. "
+                         "Earlier shop bids cannot exceed the final offer. Put [OFFER] in the final shop offer.")
+
+    for shot in shots:
+        text = _BID.sub(lambda m: _format_money(int(m[2])), shot["dialogue"])
+        for token, field in _PRICE_TOKENS.items():
+            text = text.replace(token, _format_money(int(raw[field])))
+        shot["dialogue"] = re.sub(r"(\$[\d,]+) (?:dollars?|bucks?)\b", r"\1", text, flags=re.I)
+
+
 def _format_money(amount: int) -> str:
     return f"${amount:,}"
 
@@ -403,6 +489,31 @@ class EpisodeWriter:
         self.settings = settings
         self.bible = bible
 
+    def _guest_fit(self, item: str, profiles: dict, headers: dict, question: str = "") -> dict[str, str]:
+        """Screen familiar guests against an independently selected object and appraisal question."""
+        prompt = {
+            "item": item, "actual appraisal": question,
+            "specialists": {name: p["specialty"] for name, p in profiles.items()},
+        }
+        instruction = (
+            "You book appraisers for a pawn shop. Which listed person's established day job qualifies them "
+            "to answer a specific authentication question for this exact item? If the actual appraisal is "
+            "supplied, judge that question specifically. An antique isn't automatically local history, "
+            "a museum job isn't expertise in all collectibles, and audio equipment isn't always guitar gear. "
+            "Don't invent experience, provenance or a signature. When uncertain, leave the list empty. "
+            'Return {"matches":{"exact name":"specific question in their field"}} or {"matches":{}}.'
+        )
+        try:
+            raw = self._request_json({"model": self.settings.llm_model, "temperature": 0, "max_tokens": 260,
+                                      "messages": [{"role": "system", "content": instruction},
+                                                   {"role": "user", "content": json.dumps(prompt)}]}, headers, 45)
+            matches = raw.get("matches")
+            if isinstance(matches, dict):
+                return {name: q for name, q in matches.items() if name in profiles and isinstance(q, str) and q.strip()}
+        except (requests.RequestException, ValueError, OverflowError) as exc:
+            log.info("Guest match unavailable for %s: %s", item, exc)
+        return {}
+
     def _build_user_prompt(
         self,
         *,
@@ -414,7 +525,7 @@ class EpisodeWriter:
         submitted_by: str = "",
         notes: str = "",
         pitched_item: str = "",
-        consider_returning_guest: bool = False,
+        guest_matches: dict[str, str] | None = None,
     ) -> str:
         cast = self.bible["cast"]
         customer_demo = random.choice(CUSTOMER_DEMOGRAPHICS)
@@ -480,11 +591,10 @@ class EpisodeWriter:
             casting = ("Someone at the counter calls a specialist to settle a concrete question about this object. "
                        "Let the specialist inspect it and give their own opinion. Create a one-off guest whose "
                        "day job plausibly gives them that knowledge.")
-            if consider_returning_guest and (pitched_item or requested_item):
-                roster = "\n".join(f"- {name}: {profile['specialty']}" for name, profile in self.bible["returning_experts"].items())
-                casting += (" You can instead use a familiar contact if their actual specialty answers the question. "
-                            "Keep the object, provenance and reason for the call intact. A loose connection is reason "
-                            "to use a one-off guest. For a returning guest, use the exact name in expert_name.\n" + roster)
+            if guest_matches:
+                choices = "\n".join(f"- {name}: {question}" for name, question in guest_matches.items())
+                casting += (" Consider one of these contacts only if their day job answers the actual question. "
+                            "Keep the object and its provenance intact. Use a one-off if the connection is loose.\n" + choices)
 
         # Dynamically vary beat count on longer archetypes so episodes naturally span 4 to 10 shots (~30s to ~85s)!
         raw_beats = list(archetype["beats"])
@@ -499,9 +609,9 @@ class EpisodeWriter:
             shots_schema.append(
                 {
                     "index": idx,
-                    "beat": beat,
-                    "speaker": default_speaker,
-                    "dialogue": f"10-20 words: {guidance}",
+                    "beat": _outline(beat),
+                    "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
+                    "dialogue": f"10-20 words: {_outline(guidance)}",
                     "action": "Concrete physical gesture/expression while speaking.",
                     "camera": "Broadcast reality-TV shot framing.",
                 }
@@ -528,15 +638,16 @@ class EpisodeWriter:
                 f"{joined}\n"
             )
 
-        staff = "\n".join(f"- {key}: {person['name']}. {person['role']}" for key, person in cast.items())
-        return f"""Write one complete episode of INFINITE PAWN using archetype: **{archetype['id']}**
-Story outline: {archetype['description']}
+        staff = "\n".join(f"- {key}: {person['name']}. {person['role']}" for key, person in random.sample(list(cast.items()), len(cast)))
+        return f"""Write one complete episode of INFINITE PAWN using outline: **{_outline(archetype['id'])}**
+Story outline: {_outline(archetype['description'])}
 {premise_instruction}
 {casting}
-Outcome requirement: {outcome_hint}
+Outcome requirement: {_outline(outcome_hint)}
 {style_reference_block}
 Available shop staff (speaker key, on-screen name and role):
 {staff}
+Choose the buyer after choosing the item. Match the job to the person: a hands-on test, a resale decision, or historical identification. Use actual staff keys for speakers and their on-screen names in dialogue and action. A buyer or coworker is a job in this scene.
 Use whoever would naturally handle this deal. Any of the staff can take the lead, make a call or negotiate.
 Let the seller's object and the shop's offer carry the conversation. The speaker assignments and cuts below
 are suggestions. Keep the walk-in, the decision and any requested specialist visit. Skip banter, extra
@@ -550,7 +661,7 @@ Items currently sitting in the shop (optional brief callback):
 
 Return ONE JSON object with this structure. Use the beat keys below for the shots you keep, in story order:
 {{
-  "archetype": "{archetype['id']}",
+  "archetype": "{_outline(archetype['id'])}",
   "title": "Short punchy episode title (3-6 words)",
   "item_name": "Full item name (under 65 chars)",
   "item_visual_prompt": "Detailed photorealistic studio description of the physical object alone on a black velvet mat, concrete shapes, patina, colors, materials, no text overlays",
@@ -558,6 +669,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
   "appraised_value": {sample_appraised},
   "final_offer": {sample_offer},
   "deal_closed": {str(deal_closes).lower()},
+  "deal_type": "{'loan' if is_pawn_loan else 'sale'}",
   "bumper_tagline": "Short dramatic cable-TV teaser under 70 chars",
   "history_facts": [
     "Short punchy Pawn-Stars-style historical trivia bullet #1 about this item (12-20 words)",
@@ -590,6 +702,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         final_offer = max(0, int(raw.get("final_offer", 0)))
         deal_closed = bool(raw.get("deal_closed", final_offer > 0))
 
+        deal_type = "loan" if raw.get("deal_type") == "loan" else "sale"
         item_name = str(raw["item_name"]).strip()
         customer_name = str(raw.get("customer_name", "Gary")).strip()
         customer_occ = str(raw.get("customer_occupation", "Las Vegas Collector")).strip()
@@ -671,6 +784,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             prev_dialogue_norm = norm_dlg
             idx = len(hydrated_shots) + 1
             beat = str(rs.get("beat", "walk_in"))
+            beat = _LEGACY_BEATS.get(beat, beat)
             cfg = beat_table.get(beat, beat_table["walk_in"])
             speaker = str(rs.get("speaker", "brick")).lower()
             if beat in customer_only_beats:
@@ -765,7 +879,8 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 chyron_badge = f"ASKING: {_format_money(asking)}"
                 introduced_speakers.add("customer")
             elif beat == "exit_interview":
-                chyron_title = f"SOLD FOR {_format_money(final_offer)}" if deal_closed else "NO DEAL"
+                outcome = "LOAN FOR" if deal_type == "loan" else "SOLD FOR"
+                chyron_title = f"{outcome} {_format_money(final_offer)}" if deal_closed else "NO DEAL"
                 chyron_subtitle = f"{customer_name.upper()} • OUTSIDE {self.bible['show']['shop_name']}"
                 chyron_badge = "CASH PAID" if deal_closed else "NO DEAL"
             elif beat == "expert_appraisal" and appraised > 0:
@@ -816,6 +931,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             appraised_value=appraised,
             final_offer=final_offer,
             deal_closed=deal_closed,
+            deal_type=deal_type,
             customer_name=customer_name,
             customer_occupation=customer_occ,
             customer_visual_prompt=str(
@@ -876,6 +992,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         offer = int(raw.get("final_offer") or 0)
         closed = bool(raw.get("deal_closed", False))
         customer = str(raw.get("customer_name") or "Customer").strip()
+        close, ending = _negotiation_lines(shots, self.bible["cast"])
         lines_in = [
             {
                 "index": int(s.get("index", i + 1)),
@@ -913,6 +1030,8 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             f"Customer: {customer} ({raw.get('customer_occupation', '')})\n"
             f"Visiting appraiser: {raw.get('expert_name') or 'none'}\n"
             f"Outcome: ask=${ask:,}, value=${appraised:,}, offer=${offer:,}, deal_closed={closed}\n\n"
+            f"Negotiation shot numbers: {[i+1 for i in ending]}. Final shop offer: shot {close+1}. "
+            f"{_PRICE_FORMAT}\n"
             f"Draft dialogue to rewrite naturally:\n{json.dumps(lines_in, indent=2)}"
         )
 
@@ -936,6 +1055,57 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         except Exception:
             pass
         return raw
+
+    def _reconcile_prices(self, raw: dict, headers: dict) -> None:
+        close, ending = _negotiation_lines(raw["shots"], self.bible["cast"])
+        instructions = (
+            "Edit only the supplied negotiation lines. Keep each speaker, the deal outcome, the item and the "
+            "natural wording. The customer sells or borrows; shop staff buy or lend. Keep each side’s point of view. Keep loan terms when applicable. For a zero offer write a natural refusal. "
+            "Return JSON with lines as an array of dialogue strings in exactly the supplied order. " + _PRICE_FORMAT
+        )
+        original = {i: {k: raw["shots"][i][k] for k in ("speaker", "beat", "dialogue")} for i in ending}
+        context = {"item": raw["item_name"], "asking": raw["asking_price"], "value": raw["appraised_value"],
+                   "offer": raw["final_offer"], "accepted": raw["deal_closed"], "final_shop_line": ending.index(close),
+                   "reminder": "Lower or remove any earlier bid above the final offer, including echoes."}
+        for _ in range(2):
+            try:
+                _bind_prices(raw, self.bible["cast"])
+                return
+            except ValueError as exc:
+                context["correction"] = str(exc)
+                context["ending"] = [{k: raw["shots"][i][k] for k in ("speaker", "beat", "dialogue")} for i in ending]
+            answer = self._request_json({"model": self.settings.llm_model, "temperature": 0.2, "max_tokens": 2000,
+                                         "messages": [{"role": "system", "content": instructions},
+                                                      {"role": "user", "content": json.dumps(context)}]}, headers, 65)
+            lines = answer.get("lines")
+            if isinstance(lines, list) and len(lines) == len(ending) and all(isinstance(v, str) and v.strip() for v in lines):
+                for idx, line in zip(ending, lines):
+                    raw["shots"][idx]["dialogue"] = line.strip()
+        # Keep good lines. For a stubborn mistagged number, ask for the rationale without
+        # the figure and insert the recorded final offer ourselves on the closing shot.
+        offer = int(raw["final_offer"])
+        bad = [i for i in ending if not _valid_price_line(raw["shots"][i]["dialogue"], i == close, offer)]
+        if bad:
+            request = {"item": raw["item_name"], "accepted": raw["deal_closed"],
+                       "lines": [original[i] for i in bad]}
+            neutral = self._request_json({
+                "model": self.settings.llm_model, "temperature": 0.2, "max_tokens": 1300,
+                "messages": [{"role": "system", "content":
+                              'Rewrite EACH line keeping its meaning, tone and item details while OMITTING all numbers, '
+                              'prices, currency, placeholders, and brackets. Use "that" for a price if needed. '
+                              'Example: "Two-fifty is light for a working amp" becomes "That feels light for a working amp." '
+                              'Return {"lines":["one revised sentence per original line"]} in original order.'},
+                             {"role": "user", "content": json.dumps(request)}]}, headers, 65)
+            lines = neutral.get("lines")
+            if not isinstance(lines, list) or len(lines) != len(bad):
+                raise ValueError("Incomplete negotiation revisions")
+            for i, line in zip(bad, lines):
+                if not isinstance(line, str) or not line.strip() or "[" in line or not _valid_price_line(line, False, offer):
+                    raise ValueError("The revised negotiation still contains an unbound amount")
+                if i == close and offer > 0:
+                    line = line.rstrip(" .") + ". I can do [OFFER]."
+                raw["shots"][i]["dialogue"] = line
+        _bind_prices(raw, self.bible["cast"])
 
     def write_episode(
         self,
@@ -980,6 +1150,10 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             except (requests.RequestException, ValueError, OverflowError) as exc:
                 log.info("Item pitch unavailable, continuing with a one-off specialist: %s", exc)
 
+        guest_matches = {}
+        if consider_returning_guest and (pitched_item or requested_item):
+            guest_matches = self._guest_fit(pitched_item or requested_item, self.bible["returning_experts"], headers)
+
         user_prompt = self._build_user_prompt(
             archetype=archetype,
             recent_items=recent_items or [],
@@ -989,7 +1163,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             submitted_by=submitted_by,
             notes=notes,
             pitched_item=pitched_item,
-            consider_returning_guest=consider_returning_guest,
+            guest_matches=guest_matches,
         )
 
         payload: dict[str, Any] = {
@@ -1018,7 +1192,19 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                     raw["appraised_value"] = _round_pawn_price(float(raw["appraised_value"]))
                 if raw.get("final_offer"):
                     raw["final_offer"] = _round_pawn_price(float(raw["final_offer"]))
+                guest = str(raw.get("expert_name", "")).strip()
+                roster = self.bible.get("returning_experts", {})
+                if guest.casefold() in {name.casefold() for name in roster}:
+                    appraisal = " ".join(shot.get("dialogue", "") for shot in raw["shots"]
+                                         if shot.get("speaker") == "expert" or shot.get("beat") == "call_buddy")
+                    if guest not in guest_matches or not self._guest_fit(raw["item_name"], {guest: roster[guest]}, headers, appraisal):
+                        raise ValueError("Use a one-off specialist who works directly with this kind of item.")
+                if any(shot.get("speaker") not in {*self.bible["cast"], "expert", "customer"} for shot in raw["shots"]):
+                    raise ValueError("Use actual cast keys for staff speakers.")
+                if requested_price and int(requested_price) > 0:
+                    raw["asking_price"] = int(requested_price)
                 raw = self._polish_dialogue(raw, headers=headers)
+                self._reconcile_prices(raw, headers)
                 script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
                 call = next((i for i, shot in enumerate(script.shots) if
                              shot.beat == "call_buddy" and shot.speaker in self.bible["cast"]), None)

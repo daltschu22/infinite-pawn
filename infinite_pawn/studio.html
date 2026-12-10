@@ -728,7 +728,7 @@
               <div class="ep-meta">
                 <span class="chip">${fmtDur(e.duration_sec)} · ${e.shots} shots</span>
                 <span class="chip">${fmtBytes(e.mp4_bytes)}</span>
-                <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? `Sold ${fmtMoney(e.final_offer)}` : `Walked (ask ${fmtMoney(e.asking_price)})`}</span>
+                <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? `${e.deal_type === "loan" ? "Loan" : "Sold"} ${fmtMoney(e.final_offer)}` : `Walked (ask ${fmtMoney(e.asking_price)})`}</span>
               </div>
               <div class="ep-actions">
                 <button class="btn primary" data-watch="${esc(e.episode_id)}" ${e.has_video ? "" : "disabled"}>${e.has_video ? "Watch episode" : "Video unavailable"}</button>
@@ -747,7 +747,8 @@
               <td>${fmtMoney(e.asking_price)} → ${fmtMoney(e.final_offer)} <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? "Deal" : "Walk"}</span></td>
               <td>${e.shots}</td>
               <td>${e.error ? `<div class="err-text">${esc(e.error.slice(0, 180))}</div>` : `<span class="mono" style="color:var(--muted)">${esc(e.archetype || e.status)}</span>`}</td>
-              <td><button class="btn" data-script="${esc(e.episode_id)}">Details</button></td>
+              <td><button class="btn" data-script="${esc(e.episode_id)}">Details</button>
+              ${e.retry ? `<button class="btn" data-member="${esc(e.episode_id)}" data-batch="${esc(e.retry.batch_id)}">Retry episode</button><small> Failed attempts: ${esc(String(e.retry.attempts))}</small>` : ""}</td>
             </tr>
           `).join("")}</tbody>
         </table></div>`;
@@ -766,7 +767,7 @@
       const s = d.script || {};
       document.getElementById("modal-title").textContent = s.title || epId;
       document.getElementById("modal-sub").textContent =
-        showVideo ? s.item_name || "" : `${s.item_name || ""} · Ask ${fmtMoney(s.asking_price)} · Appraised ${fmtMoney(s.appraised_value)} · Offer ${fmtMoney(s.final_offer)} (${s.deal_closed ? "SOLD" : "WALKED"})`;
+        showVideo ? s.item_name || "" : `${s.item_name || ""} · Ask ${fmtMoney(s.asking_price)} · Appraised ${fmtMoney(s.appraised_value)} · Offer ${fmtMoney(s.final_offer)} (${s.deal_closed ? (s.deal_type === "loan" ? "LOAN" : "SOLD") : "WALKED"})`;
       let html = "";
       if (d.rendered_at) html += `<p class="kpi-sub">Completed <time datetime="${esc(d.rendered_at)}">${esc(timestamp(d.rendered_at))}</time></p>`;
       if (showVideo && d.has_video) {
@@ -838,6 +839,18 @@
       } catch (error) {
         feedback.textContent = `Queue request could not be confirmed. ${error.message}`;
       } finally { button.disabled = false; }
+    });
+    document.getElementById("episodes-container").addEventListener("click", async ev => {
+      const btn = ev.target.closest("button[data-member]");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        await batchAction("/" + btn.dataset.batch + "/episodes/" + btn.dataset.member + "/retry", {});
+        await refreshEpisodes();
+      } catch (error) {
+        document.getElementById("batch-feedback").textContent = error.message;
+        btn.disabled = false;
+      }
     });
     document.getElementById("batch-list").addEventListener("click", async ev => {
       const btn = ev.target.closest("button[data-retry]");

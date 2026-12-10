@@ -211,6 +211,7 @@ class EpisodeRenderer:
         script: EpisodeScript,
         *,
         skip_existing: bool = True,
+        episode_dir: Path | None = None,
     ) -> tuple[Path, list[Path]]:
         """Render voices (Drama 3), images (FLUX3-K/Qwen), and talking video+audio clips (Ref2VA/FastH3), batched by model.
 
@@ -235,7 +236,7 @@ class EpisodeRenderer:
         cast_in_episode = {ref for shot in script.shots for ref in shot.cast_refs if ref in self.bible["cast"]}
         has_cast_stills = all((stills_dir / f"{cast_aliases.get(ref, ref)}.jpg").is_file() for ref in cast_in_episode)
         bible_assets = {} if (use_ref2va or use_comfy_video) and has_cast_stills else self.ensure_show_bible(force=False)
-        ep_dir = self.settings.episodes_dir / script.episode_id
+        ep_dir = episode_dir or self.settings.episodes_dir / script.episode_id
         refs_dir = ep_dir / "refs"
         kf_dir = ep_dir / "keyframes"
         voices_out_dir = ep_dir / "voices"
@@ -372,6 +373,7 @@ class EpisodeRenderer:
         keyframes: list[Path] = []
         shot_is_two_shot: dict[int, bool] = {}
         reused_keyframes: dict[tuple[str, str], Path] = {}
+        caller = next((s.speaker for s in script.shots if s.beat == "call_buddy"), None)
         for shot in script.shots:
             kf_path = kf_dir / f"shot_{shot.index:02d}_{shot.beat}.png"
             keyframes.append(kf_path)
@@ -387,7 +389,7 @@ class EpisodeRenderer:
 
             plate_kind = shot.set_name if shot.set_name in ("confessional", "parking_lot") else "counter"
             reuse_key = (plate_kind, shot.speaker)
-            if has_real_plates and plate_kind == "counter" and shot.speaker != "customer":
+            if has_real_plates and plate_kind == "counter" and shot.speaker != "customer" and (shot.speaker != "expert" or caller == "brick"):
                 shot_is_two_shot[shot.index] = True
 
             if skip_existing and kf_path.is_file():
@@ -456,11 +458,11 @@ class EpisodeRenderer:
                         f"{prop_note}, looking slightly off-camera. Keep the EXACT white stucco building with the red "
                         f"PAWN SHOP OPEN 24 HRS sign, palm trees, and parked cars of image 1. {tv_look}"
                     )
-                elif shot.speaker == "customer":
-                    ref_list = [plate_cust, customer_ref, item_ref]
+                elif shot.speaker == "customer" or (shot.speaker == "expert" and caller != "brick"):
+                    ref_list = [plate_cust, person_ref, item_ref]
                     edit_prompt = (
                         f"Edit the real Gold & Silver Pawn Shop counter shot from image 1: replace the foreground "
-                        f"person(s) at the counter with ONLY the exact customer from image 2 ({script.customer_visual_prompt}) "
+                        f"person(s) at the counter with ONLY the exact {shot.speaker} from image 2 ({person_desc}) "
                         f"standing at the glass display counter looking 3/4 across toward the pawn shop staff off-camera, and "
                         f"place the exact item from image 3 ({script.item_name}) sitting naturally on the glass display "
                         f"counter right in front of them. {crowd_clause} {tv_look}"

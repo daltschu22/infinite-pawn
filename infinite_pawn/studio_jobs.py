@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import time
 from typing import Any
 
 from .db import episode_status_counts
@@ -17,6 +18,7 @@ from .producer import EndlessProducer
 
 
 log = logging.getLogger(__name__)
+MAX_RENDER_ATTEMPTS = 3
 
 
 def producer_processes() -> list[dict[str, Any]]:
@@ -68,6 +70,10 @@ class StudioQueue:
                     batch_id TEXT NOT NULL REFERENCES studio_batches(id),
                     episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id)
                 );
+                CREATE TABLE IF NOT EXISTS studio_render_failures (
+                    episode_id TEXT PRIMARY KEY REFERENCES studio_batch_episodes(episode_id),
+                    attempts INTEGER NOT NULL, retry_after REAL NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS studio_batch_members ON studio_batch_episodes(batch_id);
             """)
 
@@ -86,9 +92,33 @@ class StudioQueue:
 
     def retry(self, batch_id: str) -> bool:
         with self.connect() as conn:
-            return conn.execute(
+            changed = conn.execute(
                 "UPDATE studio_batches SET status = 'queued', error = '' WHERE id = ? AND status = 'failed'", (batch_id,)
-            ).rowcount == 1
+            ).rowcount
+            if changed:
+                conn.execute("""DELETE FROM studio_render_failures WHERE episode_id IN
+                                (SELECT episode_id FROM studio_batch_episodes WHERE batch_id = ?)""", (batch_id,))
+            return bool(changed)
+
+    def retry_episode(self, batch_id: str, episode_id: str) -> bool:
+        with self.connect() as conn:
+            changed = conn.execute("""
+                UPDATE episodes SET status = 'scripted', error = '' WHERE episode_id = ? AND status = 'failed'
+                AND episode_id IN (SELECT episode_id FROM studio_batch_episodes WHERE batch_id = ?)
+            """, (episode_id, batch_id)).rowcount
+            if changed:
+                conn.execute("DELETE FROM studio_render_failures WHERE episode_id = ?", (episode_id,))
+                conn.execute("UPDATE studio_batches SET status = 'queued', error = '' WHERE id = ? AND status = 'failed'",
+                             (batch_id,))
+            return bool(changed)
+
+    def failed_members(self) -> dict[str, dict]:
+        with self.connect() as conn:
+            return {row["episode_id"]: dict(row) for row in conn.execute("""
+                SELECT m.episode_id, m.batch_id, coalesce(f.attempts, 0) AS attempts
+                FROM studio_batch_episodes m JOIN episodes e USING (episode_id)
+                LEFT JOIN studio_render_failures f USING (episode_id) WHERE e.status = 'failed'
+            """)}
 
     def overview(self) -> tuple[dict[str, int], list[dict]]:
         with self.connect() as conn:
@@ -123,8 +153,10 @@ class StudioQueue:
     def episodes(self, batch_id: str) -> list[sqlite3.Row]:
         with self.connect() as conn:
             return conn.execute("""
-                SELECT e.episode_id, e.status FROM studio_batch_episodes m
-                JOIN episodes e ON e.episode_id = m.episode_id WHERE m.batch_id = ? ORDER BY m.rowid
+                SELECT e.episode_id, e.status, coalesce(f.attempts, 0) AS attempts,
+                       coalesce(f.retry_after, 0) AS retry_after FROM studio_batch_episodes m
+                JOIN episodes e ON e.episode_id = m.episode_id LEFT JOIN studio_render_failures f USING (episode_id)
+                WHERE m.batch_id = ? ORDER BY m.rowid
             """, (batch_id,)).fetchall()
 
     def process(self, producer: EndlessProducer) -> None:
@@ -134,14 +166,45 @@ class StudioQueue:
             return
         batch_id = job["id"]
         self.set_status(batch_id, "running")
-        try:
-            remaining = job["requested"] - len(self.episodes(batch_id))
-            if remaining:
+        remaining = job["requested"] - len(self.episodes(batch_id))
+        write_error = ""
+        if remaining > 0:
+            try:
                 producer.write_batch(count=remaining, allow_fallback=False, studio_batch_id=batch_id)
-            for ep in self.episodes(batch_id):
-                if ep["status"] != "ready":
-                    producer.render_episode(ep["episode_id"], skip_existing=True)
-            self.set_status(batch_id, "complete")
-        except Exception as exc:
-            log.exception("Generation batch %s failed", batch_id)
-            self.set_status(batch_id, "failed", str(exc)[:500])
+            except Exception as exc:
+                log.exception("Script generation stopped in batch %s", batch_id)
+                write_error = str(exc)[:500]
+
+        for ep in self.episodes(batch_id):
+            if ep["status"] == "ready" or ep["attempts"] >= MAX_RENDER_ATTEMPTS or ep["retry_after"] > time.time():
+                continue
+            episode_id = ep["episode_id"]
+            try:
+                producer.render_episode(episode_id, skip_existing=True)
+            except Exception as exc:
+                log.exception("Render failed for %s in batch %s", episode_id, batch_id)
+                with self.connect() as conn:
+                    # The renderer can fail before entering video mode. Record those failures here too.
+                    conn.execute("UPDATE episodes SET status = 'failed', error = ? WHERE episode_id = ? AND status != 'ready'",
+                                 (str(exc)[:1000], episode_id))
+                    conn.execute("""
+                        INSERT INTO studio_render_failures VALUES (?, 1, ?) ON CONFLICT(episode_id) DO UPDATE SET
+                        attempts = attempts + 1, retry_after = excluded.retry_after
+                    """, (episode_id, time.time() + 30 * 2 ** ep["attempts"]))
+            else:
+                with self.connect() as conn:
+                    conn.execute("DELETE FROM studio_render_failures WHERE episode_id = ?", (episode_id,))
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            unfinished = conn.execute("""
+                SELECT count(*) AS total, count(CASE WHEN e.status = 'ready' THEN 1 END) AS ready,
+                       count(CASE WHEN e.status != 'ready' AND coalesce(f.attempts, 0) < ? THEN 1 END) AS retryable
+                FROM studio_batch_episodes m JOIN episodes e USING (episode_id)
+                LEFT JOIN studio_render_failures f USING (episode_id) WHERE m.batch_id = ?
+            """, (MAX_RENDER_ATTEMPTS, batch_id)).fetchone()
+            if unfinished["ready"] == job["requested"]:
+                conn.execute("UPDATE studio_batches SET status = 'complete', error = '' WHERE id = ?", (batch_id,))
+            elif write_error or not unfinished["retryable"]:
+                error = write_error or f'{unfinished["total"] - unfinished["ready"]} episode(s) exhausted render retries'
+                conn.execute("UPDATE studio_batches SET status = 'failed', error = ? WHERE id = ?", (error, batch_id))

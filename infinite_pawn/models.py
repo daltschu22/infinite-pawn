@@ -78,6 +78,7 @@ class EpisodeScript:
     history_facts: list[str] = field(default_factory=list)  # 2 short Pawn-Stars-style gold trivia box bullets
     submitted_by: str = ""
     shots: list[ShotSpec] = field(default_factory=list)
+    deal_type: str = "sale"
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -95,6 +96,7 @@ class EpisodeScript:
             appraised_value=int(raw["appraised_value"]),
             final_offer=int(raw["final_offer"]),
             deal_closed=bool(raw["deal_closed"]),
+            deal_type=str(raw.get("deal_type", "sale")),
             customer_name=str(raw["customer_name"]),
             customer_occupation=str(raw["customer_occupation"]),
             customer_visual_prompt=str(raw["customer_visual_prompt"]),

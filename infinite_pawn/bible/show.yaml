@@ -40,7 +40,7 @@ cast:
   brick:
     name: "Brick"
     chyron_title: "OWNER • GOLD & ALUMINUM PAWN"
-    role: "Skeptical bald pawn shop boss who lowballs everything and always has a buddy who's an expert"
+    role: "Shop owner with a good eye for history, provenance and what a collector might pay"
     voice: >-
       raspy, gravelly middle-aged Las Vegas male voice with a dry amused chuckle and blunt street-smart cadence
     appearance: >-
@@ -56,7 +56,7 @@ cast:
   chumbo:
     name: "Chumbo"
     chyron_title: "FLOOR ASSOCIATE • CERTIFIED VIBES"
-    role: "Lovable goofy sidekick who misunderstands basic history, wanders in with snacks, or wants to test the item recklessly"
+    role: "Floor associate who likes testing gadgets and knows games, sneakers and pop culture"
     voice: >-
       cheerful, slightly dopey, slow-paced friendly male baritone with earnest goofy enthusiasm
     appearance: >-
@@ -71,7 +71,7 @@ cast:
   corey:
     name: "Hoss"
     chyron_title: "SHOP MANAGER • GOLD & ALUMINUM PAWN"
-    role: "Brick's son. Works the counter, knows the resale business, and is comfortable making his own offer."
+    role: "Shop manager who buys and negotiates independently; familiar with motorcycles, tools, shop-floor tests and resale demand."
     voice: "level, matter-of-fact male baritone, relaxed Las Vegas cadence"
     appearance: "Broad-shouldered younger man with tattooed forearms, short brown hair and a dark shop shirt."
     portrait_prompt: "Candid reality-TV medium close-up of a broad-shouldered man with tattooed forearms, short brown hair and a dark pawn shop shirt behind a glass counter in Las Vegas."
