@@ -24,6 +24,7 @@ from .producer import EndlessProducer
 from .renderer import EpisodeRenderer
 from .script_corpus import build_structured_writer_sft, extract_script_corpus
 from .server import create_app
+from .studio_jobs import StudioQueue, producer_lock
 from .studio_server import create_studio_app
 from .trainer import sync_and_train_lora
 
@@ -72,6 +73,9 @@ def main(argv: list[str] | None = None) -> int:
     p_studio.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1; use LAN IP for Caddy proxy).")
     p_studio.add_argument("--port", type=int, default=8096, help="Bind port (default 8096).")
     p_studio.add_argument("--public-url", default="https://besticandois.com", help="Public broadcast URL for the live status card (empty for local data only).")
+
+    p_studio.add_argument("--control-origin", default="", help="Exact local browser origin allowed to queue batches.")
+    sub.add_parser("studio-work", help="Process the next queued Studio batch when the producer is idle.")
 
     p_sub = sub.add_parser("submit", help="Queue a custom 'Bring Your Own Junk' item.")
     p_sub.add_argument("item_name", help="Absurd item to pitch to Brick.")
@@ -151,14 +155,33 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     settings = Settings.from_env()
+    if args.cmd in {"write", "render", "produce", "studio-work"}:
+        settings.ensure_dirs()
+        if args.cmd == "studio-work" and StudioQueue(settings.db_path).pending() is None:
+            return 0
+        with producer_lock(settings.data_dir) as acquired:
+            if not acquired:
+                if args.cmd == "studio-work":
+                    return 0
+                print("Another producer is using Spark. Queue a batch in Studio.", file=sys.stderr)
+                return 1
+            return _run(args, settings)
+    return _run(args, settings)
+
+
+def _run(args: argparse.Namespace, settings: Settings) -> int:
     if args.cmd == "studio":
-        app = create_studio_app(settings, public_url=args.public_url)
+        app = create_studio_app(settings, public_url=args.public_url, control_origin=args.control_origin)
         uvicorn.run(app, host=args.host, port=args.port)
         return 0
 
     settings.ensure_dirs()
     bible = load_show_bible(settings.bible_path)
     store = Store(settings.db_path)
+
+    if args.cmd == "studio-work":
+        StudioQueue(settings.db_path).process(EndlessProducer(settings, bible, store))
+        return 0
 
     if args.cmd == "init-bible":
         backend = create_backend(settings)

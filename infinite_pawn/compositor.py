@@ -700,6 +700,7 @@ class EpisodeCompositor:
         )
         final_mp4 = ep_dir / "episode.mp4"
         assembled_mp4 = comp_dir / "assembled_no_bed.mp4" if bed_candidates else final_mp4
+        # All segments above are already encoded at the output size and frame rate.
         subprocess.run(
             [
                 "ffmpeg",
@@ -713,13 +714,7 @@ class EpisodeCompositor:
                 "-i",
                 str(concat_list),
                 "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
+                "copy",
                 "-c:a",
                 "aac",
                 "-ar",

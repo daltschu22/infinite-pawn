@@ -42,6 +42,7 @@ class EndlessProducer:
         *,
         allow_fallback: bool = True,
         priority_submission_id: int | None = None,
+        studio_batch_id: str | None = None,
     ) -> list[EpisodeScript]:
         """Write `count` new episodes, prioritizing `priority_submission_id` or oldest pending viewer submission."""
         if self.spark_mode.configured and self.settings.spark_auto_switch:
@@ -51,6 +52,7 @@ class EndlessProducer:
         written: list[EpisodeScript] = []
         pending_priority = priority_submission_id
         for _ in range(count):
+            started = time.monotonic()
             recent = self.store.recent_item_names(limit=150)
             ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
             sub = None
@@ -72,7 +74,7 @@ class EndlessProducer:
                     notes=sub.notes,
                     allow_fallback=allow_fallback,
                 )
-                self.store.save_script(script)
+                self.store.save_script(script, studio_batch_id=studio_batch_id)
                 self.store.mark_submission_scripted(sub.id, script.episode_id)
             else:
                 script = self.writer.write_episode(
@@ -80,8 +82,9 @@ class EndlessProducer:
                     ledger_items=ledger,
                     allow_fallback=allow_fallback,
                 )
-                self.store.save_script(script)
+                self.store.save_script(script, studio_batch_id=studio_batch_id)
             log.info("Scripted [%s]: %s (ask $%s -> offer $%s, closed=%s)", script.episode_id, script.item_name, f"{script.asking_price:,}", f"{script.final_offer:,}", script.deal_closed)
+            log.info("[%s] Script saved in %.1fs", script.episode_id, time.monotonic() - started)
             written.append(script)
         return written
 
@@ -160,7 +163,9 @@ class EndlessProducer:
         env["PAWN_COOLIFY_SSH"] = self.settings.coolify_ssh
         env["PAWN_COOLIFY_APP_UUID"] = self.settings.coolify_app_uuid
         try:
+            start = time.monotonic()
             subprocess.run(["bash", str(script_path)], env=env, check=True)
+            log.info("Synced finished episodes to Coolify in %.1fs", time.monotonic() - start)
         except Exception as exc:
             log.warning("Coolify auto-sync failed (episode is still saved locally): %s", exc)
 

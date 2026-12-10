@@ -84,11 +84,16 @@ class SparkStudioBackend(MediaBackend):
 
     def _download(self, remote_path: str, local_path: Path) -> Path:
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            ["scp", "-q", "-o", "BatchMode=yes", f"{self.ssh_target}:{remote_path}", str(local_path)],
-            check=True,
-            timeout=180,
-        )
+        pending = local_path.with_name(f".{local_path.name}.{uuid.uuid4().hex}.part")
+        try:
+            subprocess.run(
+                ["scp", "-q", "-o", "BatchMode=yes", f"{self.ssh_target}:{remote_path}", str(pending)],
+                check=True,
+                timeout=180,
+            )
+            pending.replace(local_path)
+        finally:
+            pending.unlink(missing_ok=True)
         return local_path
 
     def _upload_text(self, text: str, filename: str, remote_dir: str) -> str:

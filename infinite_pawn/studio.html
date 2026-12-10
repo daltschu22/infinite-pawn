@@ -302,6 +302,12 @@
       align-items: center;
       gap: 5px;
     }
+    .batch-controls, .catalog-pager { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .batch-controls input { width: 5em; min-width: 0; }
+    .batch-row { margin-top: 8px; }
+    .catalog-pager { margin-top: 12px; }
+    [hidden] { display: none !important; }
+    .btn:disabled { opacity: .55; cursor: default; }
     .btn:hover { border-color: var(--accent); color: var(--accent); }
     .btn.primary {
       background: var(--accent);
@@ -427,6 +433,18 @@
       <div class="progress-wrap"><div id="active-progress" class="progress-bar"></div></div>
     </section>
 
+    <section class="card" id="generation" hidden>
+      <div class="section-head"><h2 class="section-title">Generate episodes</h2></div>
+      <form class="batch-controls" id="batch-form">
+        <label for="batch-count">New episodes</label>
+        <input class="search-input" id="batch-count" type="number" min="1" max="500" value="1" required>
+        <button class="btn primary" id="queue-batch" type="submit">Queue batch</button>
+      </form>
+      <p class="kpi-sub">Each batch writes its scripts together and renders after the current producer is free.</p>
+      <div id="batch-feedback" role="status"></div>
+      <div id="batch-list"></div>
+    </section>
+
     <section class="grid-2">
       <div class="card">
         <div class="section-head">
@@ -443,9 +461,9 @@
         <div style="overflow:auto; max-height:310px;">
           <table>
             <thead>
-              <tr><th>Episode</th><th>Shots</th><th>Len</th><th>Render</th><th>Total</th></tr>
+              <tr><th>Episode</th><th>Shots</th><th>Len</th><th>Render</th><th>Assembly</th><th>Total</th></tr>
             </thead>
-            <tbody id="timings-body"><tr><td colspan="5" style="color:var(--muted)">Loading…</td></tr></tbody>
+            <tbody id="timings-body"><tr><td colspan="6" style="color:var(--muted)">Loading…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -454,7 +472,7 @@
     <section class="card">
       <div class="section-head">
         <div class="tabs">
-          <button class="tab-btn active" data-tab="ready">Ready (<span id="tab-ready-n">0</span>)</button>
+          <button class="tab-btn active" data-tab="ready">Watch episodes (<span id="tab-ready-n">0</span>)</button>
           <button class="tab-btn" data-tab="scripted">Queued Scripts (<span id="tab-scripted-n">0</span>)</button>
           <button class="tab-btn" data-tab="rendering">Rendering (<span id="tab-rendering-n">0</span>)</button>
           <button class="tab-btn" data-tab="failed">Failed (<span id="tab-failed-n">0</span>)</button>
@@ -462,11 +480,16 @@
         <input id="ep-search" class="search-input" type="search" placeholder="Filter by title or item…" />
       </div>
       <div id="episodes-container"></div>
+      <nav class="catalog-pager" id="catalog-pager" aria-label="Episode pages" hidden>
+        <button class="btn" type="button" id="page-prev">Previous</button>
+        <span id="page-number"></span>
+        <button class="btn" type="button" id="page-next">Next</button>
+      </nav>
     </section>
   </main>
 
   <div id="modal-backdrop" class="modal-backdrop">
-    <div class="modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
         <div>
           <div id="modal-title" style="font-weight:700;font-size:16px;">Episode</div>
@@ -480,8 +503,18 @@
 
   <script>
     let currentTab = "ready";
-    let allEpisodes = [];
+    let catalogPage = 0;
+    let catalogRequest = 0;
+    let pendingBatch = null;
+    const pageSize = 30;
 
+    const localDate = new Intl.DateTimeFormat(undefined, {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    });
+    function timestamp(value) {
+      const date = new Date(value);
+      return value && !isNaN(date) ? localDate.format(date) : "Unknown";
+    }
     function fmtBytes(b) {
       if (!b) return "0 B";
       const u = ["B", "KB", "MB", "GB", "TB"];
@@ -521,6 +554,15 @@
         const sDot = sm.mode === "unreachable" ? "err" : (!sm.working && sm.ready?.[sm.mode] ? "ok" : "warn");
         sPill.innerHTML = `<span class="dot ${sDot}"></span><span>Spark: ${esc(sm.mode || "unknown")}</span>`;
 
+        document.getElementById("generation").hidden = !Array.isArray(d.batches);
+        if (d.batches) {
+          document.getElementById("batch-list").innerHTML = d.batches.map(b => `
+            <div class="batch-row"><strong>${b.requested} episode${b.requested === 1 ? "" : "s"}</strong>
+              · ${esc(b.status)} · ${b.written} scripted · ${b.finished}/${b.requested} finished
+              ${b.status === "failed" ? `<button class="btn" data-retry="${esc(b.id)}">Retry unfinished work</button>
+              <div class="err-text">${esc(b.error)}</div>` : ""}
+            </div>`).join("");
+        }
         const c = d.counts;
         document.getElementById("kpi-counts").textContent = `${c.ready} ready · ${c.scripted} queued`;
         document.getElementById("kpi-counts-sub").textContent = `${c.rendering} rendering · ${c.failed} failed`;
@@ -532,8 +574,8 @@
         const tm = d.timings;
         document.getElementById("kpi-speed").textContent = tm.latest_min ? `${tm.latest_min} min/ep` : "—";
         document.getElementById("kpi-speed-sub").textContent =
-          (tm.avg_recent_min ? `Avg last 5: ${tm.avg_recent_min}m` : "No timings yet") +
-          (tm.est_queue_hours ? ` · Queue ETA ~${tm.est_queue_hours}h` : "");
+          (tm.avg_recent_min ? `Avg last ${Math.min(5, tm.rows.length)}: ${tm.avg_recent_min}m` : "No timings yet") +
+          (tm.est_queue_hours ? ` · Est. rendering ~${tm.est_queue_hours}h` : "");
 
         const bl = d.broadcast_live;
         if (bl) {
@@ -567,9 +609,10 @@
         const bar = document.getElementById("active-progress");
         if (act.phase === "writing_scripts") {
           document.getElementById("active-summary").textContent =
-            `Writing scripts on Spark (${c.scripted} scripted in queue so far)…`;
+            `Writing scripts on Spark (${c.scripted} queued)…`;
           document.getElementById("active-dialogue").textContent = act.dialogue || act.last_event || "";
-          bar.style.width = `${Math.min(100, c.scripted)}%`;
+          const batch = d.batches?.find(b => b.status === "running");
+          bar.style.width = batch ? `${100 * batch.written / batch.requested}%` : "0%";
         } else if (aep) {
           const pct = aep.shots_total ? Math.round(((act.shot_index || aep.clips_done) / aep.shots_total) * 100) : 0;
           document.getElementById("active-summary").innerHTML =
@@ -594,7 +637,7 @@
 
         const tbody = document.getElementById("timings-body");
         if (!tm.rows || !tm.rows.length) {
-          tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">No completed timed episodes yet.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">No completed timed episodes yet.</td></tr>`;
         } else {
           tbody.innerHTML = tm.rows.map(r => `
             <tr>
@@ -602,6 +645,7 @@
               <td>${r.shots}</td>
               <td>${fmtDur(r.duration_sec)}</td>
               <td>${(r.render_sec / 60).toFixed(1)}m</td>
+              <td>${fmtDur(r.compose_sec)}</td>
               <td><strong>${(r.total_sec / 60).toFixed(1)}m</strong></td>
             </tr>
           `).join("");
@@ -612,26 +656,30 @@
     }
 
     async function refreshEpisodes() {
+      const request = ++catalogRequest;
+      const params = new URLSearchParams({
+        status: currentTab, offset: catalogPage * pageSize, limit: pageSize,
+        search: document.getElementById("ep-search").value.trim(),
+      });
       try {
-        const res = await fetch("/api/studio/episodes?limit=300", { cache: "no-store" });
-        if (!res.ok) return;
+        const res = await fetch("/api/studio/episodes?" + params, { cache: "no-store" });
+        if (!res.ok) throw new Error("Catalog unavailable");
         const d = await res.json();
-        allEpisodes = d.episodes || [];
-        renderEpisodes();
-      } catch {}
+        if (request !== catalogRequest) return;
+        document.getElementById("catalog-pager").hidden = !catalogPage && !d.has_more;
+        document.getElementById("page-prev").disabled = catalogPage === 0;
+        document.getElementById("page-next").disabled = !d.has_more;
+        document.getElementById("page-number").textContent = `Page ${catalogPage + 1}`;
+        renderEpisodes(d.episodes);
+      } catch {
+        if (request === catalogRequest) document.getElementById("episodes-container").textContent = "Catalog unavailable · retrying";
+      }
     }
 
-    function renderEpisodes() {
-      const q = (document.getElementById("ep-search").value || "").trim().toLowerCase();
-      const filtered = allEpisodes.filter(e => {
-        if (e.status !== currentTab) return false;
-        if (!q) return true;
-        return (e.title + " " + e.item_name + " " + e.episode_id).toLowerCase().includes(q);
-      });
-
+    function renderEpisodes(filtered) {
       const box = document.getElementById("episodes-container");
       if (!filtered.length) {
-        box.innerHTML = `<div style="color:var(--muted);padding:16px 4px;">No episodes in "${esc(currentTab)}".</div>`;
+        box.innerHTML = `<div style="color:var(--muted);padding:16px 4px;">No matching episodes.</div>`;
         return;
       }
 
@@ -642,14 +690,15 @@
             <div class="ep-body">
               <div class="ep-title">${esc(e.title)}</div>
               <div class="ep-item">${esc(e.item_name)}</div>
+              <div class="ep-item">Completed <time datetime="${esc(e.rendered_at)}">${esc(timestamp(e.rendered_at))}</time></div>
               <div class="ep-meta">
                 <span class="chip">${fmtDur(e.duration_sec)} · ${e.shots} shots</span>
                 <span class="chip">${fmtBytes(e.mp4_bytes)}</span>
                 <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? `Sold ${fmtMoney(e.final_offer)}` : `Walked (ask ${fmtMoney(e.asking_price)})`}</span>
               </div>
               <div class="ep-actions">
-                <button class="btn primary" onclick="openEpisode('${esc(e.episode_id)}', true)">▶ Preview</button>
-                <button class="btn" onclick="openEpisode('${esc(e.episode_id)}', false)">Script</button>
+                <button class="btn primary" data-watch="${esc(e.episode_id)}" ${e.has_video ? "" : "disabled"}>${e.has_video ? "Watch episode" : "Video unavailable"}</button>
+                <button class="btn" data-script="${esc(e.episode_id)}">Script</button>
               </div>
             </div>
           </div>
@@ -664,29 +713,40 @@
               <td>${fmtMoney(e.asking_price)} → ${fmtMoney(e.final_offer)} <span class="chip ${e.deal_closed ? "deal" : "walk"}">${e.deal_closed ? "Deal" : "Walk"}</span></td>
               <td>${e.shots}</td>
               <td>${e.error ? `<div class="err-text">${esc(e.error.slice(0, 180))}</div>` : `<span class="mono" style="color:var(--muted)">${esc(e.archetype || e.status)}</span>`}</td>
-              <td><button class="btn" onclick="openEpisode('${esc(e.episode_id)}', false)">Read Script</button></td>
+              <td><button class="btn" data-script="${esc(e.episode_id)}">Details</button></td>
             </tr>
           `).join("")}</tbody>
         </table></div>`;
       }
     }
 
-    window.openEpisode = async function(epId, showVideo) {
+    document.getElementById("episodes-container").addEventListener("click", ev => {
+      const btn = ev.target.closest("button[data-watch], button[data-script]");
+      if (btn) openEpisode(btn.dataset.watch || btn.dataset.script, !!btn.dataset.watch);
+    });
+
+    async function openEpisode(epId, showVideo) {
       const res = await fetch(`/api/studio/episodes/${encodeURIComponent(epId)}`, { cache: "no-store" });
       if (!res.ok) return;
       const d = await res.json();
       const s = d.script || {};
       document.getElementById("modal-title").textContent = s.title || epId;
       document.getElementById("modal-sub").textContent =
-        `${s.item_name || ""} · Ask ${fmtMoney(s.asking_price)} · Appraised ${fmtMoney(s.appraised_value)} · Offer ${fmtMoney(s.final_offer)} (${s.deal_closed ? "SOLD" : "WALKED"})`;
+        showVideo ? s.item_name || "" : `${s.item_name || ""} · Ask ${fmtMoney(s.asking_price)} · Appraised ${fmtMoney(s.appraised_value)} · Offer ${fmtMoney(s.final_offer)} (${s.deal_closed ? "SOLD" : "WALKED"})`;
       let html = "";
+      if (d.rendered_at) html += `<p class="kpi-sub">Completed <time datetime="${esc(d.rendered_at)}">${esc(timestamp(d.rendered_at))}</time></p>`;
       if (showVideo && d.has_video) {
-        html += `<video class="preview-player" controls autoplay src="/api/studio/episodes/${encodeURIComponent(epId)}/video"></video>`;
+        html += `<video class="preview-player" controls autoplay playsinline preload="metadata" src="/api/studio/episodes/${encodeURIComponent(epId)}/video"></video>`;
       }
       if (d.error) {
         html += `<div class="err-text" style="margin-bottom:12px;">Error: ${esc(d.error)}</div>`;
       }
-      html += (s.shots || []).map(sh => `
+      if (!showVideo && d.clips?.length) {
+        html += `<details><summary>Saved clips (${d.clips.length})</summary>${d.clips.map(clip => `
+          <div class="shot-row">${esc(clip.name)} · <time datetime="${esc(clip.saved_at)}">${esc(timestamp(clip.saved_at))}</time></div>
+        `).join("")}</details>`;
+      }
+      if (!showVideo) html += (s.shots || []).map(sh => `
         <div class="shot-row">
           <span class="shot-beat">[${sh.index}] ${esc(sh.beat)} (${esc(sh.set_name)})</span>
           <span class="shot-speaker">${esc(sh.speaker_display || sh.speaker)}:</span>
@@ -695,7 +755,8 @@
       `).join("");
       document.getElementById("modal-body").innerHTML = html;
       document.getElementById("modal-backdrop").classList.add("open");
-    };
+      document.getElementById("modal-close").focus();
+    }
 
     function closeModal() {
       document.getElementById("modal-backdrop").classList.remove("open");
@@ -712,10 +773,50 @@
         document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         currentTab = btn.dataset.tab;
-        renderEpisodes();
+        document.getElementById("episodes-container").textContent = "Loading…";
+        catalogPage = 0;
+        refreshEpisodes();
       });
     });
-    document.getElementById("ep-search").addEventListener("input", renderEpisodes);
+    document.getElementById("ep-search").addEventListener("input", () => { catalogPage = 0; refreshEpisodes(); });
+    document.getElementById("page-prev").addEventListener("click", () => { catalogPage--; refreshEpisodes(); });
+    document.getElementById("page-next").addEventListener("click", () => { catalogPage++; refreshEpisodes(); });
+
+    async function batchAction(path, body) {
+      const response = await fetch("/api/studio/batches" + path, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error((await response.json()).detail || "Request failed");
+      await refreshOverview();
+    }
+    document.getElementById("batch-form").addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const count = document.getElementById("batch-count").valueAsNumber;
+      const button = document.getElementById("queue-batch");
+      const feedback = document.getElementById("batch-feedback");
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        if (!pendingBatch || pendingBatch.count !== count) pendingBatch = {request_id: crypto.randomUUID(), count};
+        await batchAction("", pendingBatch);
+        feedback.textContent = `Queued ${count} new episode${count === 1 ? "" : "s"}.`;
+        pendingBatch = null;
+      } catch (error) {
+        feedback.textContent = `Queue request could not be confirmed. ${error.message}`;
+      } finally { button.disabled = false; }
+    });
+    document.getElementById("batch-list").addEventListener("click", async ev => {
+      const btn = ev.target.closest("button[data-retry]");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        await batchAction("/" + btn.dataset.retry + "/retry", {});
+        document.getElementById("batch-feedback").textContent = "Batch queued to resume.";
+      } catch (error) {
+        document.getElementById("batch-feedback").textContent = error.message;
+        btn.disabled = false;
+      }
+    });
 
     refreshOverview();
     refreshEpisodes();

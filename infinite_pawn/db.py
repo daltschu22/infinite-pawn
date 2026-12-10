@@ -85,7 +85,7 @@ class Store:
 
     # --- Episodes ---
 
-    def save_script(self, script: EpisodeScript) -> EpisodeRecord:
+    def save_script(self, script: EpisodeScript, *, studio_batch_id: str | None = None) -> EpisodeRecord:
         now = _utc_now()
         payload = json.dumps(script.to_dict(), ensure_ascii=False)
         with self._connect() as conn:
@@ -117,6 +117,11 @@ class Store:
                     now,
                 ),
             )
+            if studio_batch_id is not None:
+                conn.execute(
+                    "INSERT INTO studio_batch_episodes (batch_id, episode_id) VALUES (?, ?)",
+                    (studio_batch_id, script.episode_id),
+                )
         rec = self.get_episode(script.episode_id)
         assert rec is not None
         return rec
@@ -292,18 +297,19 @@ class Store:
         with self._connect() as conn:
             return conn.execute("SELECT COALESCE(SUM(duration_sec), 0) FROM episodes WHERE status = 'ready'").fetchone()[0]
 
-    def list_episodes(self, status: str | None = None, limit: int = 100) -> list[EpisodeRecord]:
+    def list_episodes(
+        self, status: str | None = None, limit: int = 100, *, offset: int = 0, search: str = ""
+    ) -> list[EpisodeRecord]:
         with self._connect() as conn:
-            if status:
-                rows = conn.execute(
-                    "SELECT * FROM episodes WHERE status = ? ORDER BY created_at DESC LIMIT ?",
-                    (status, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM episodes ORDER BY created_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                """
+                SELECT * FROM episodes
+                WHERE (? IS NULL OR status = ?)
+                  AND (? = '' OR instr(lower(title || ' ' || item_name || ' ' || episode_id), lower(?)) > 0)
+                ORDER BY created_at DESC, episode_id DESC LIMIT ? OFFSET ?
+                """,
+                (status, status, search, search, limit, offset),
+            ).fetchall()
         return [self._row_to_episode(r) for r in rows]
 
     def list_ready_episodes_chronological(self) -> list[EpisodeRecord]:

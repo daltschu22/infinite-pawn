@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 import uuid
@@ -13,6 +14,9 @@ import requests
 from .config import Settings, nearest_valid_frames
 from .models import EpisodeScript, ShotSpec
 from .script_corpus import sample_real_deal_excerpts
+
+
+log = logging.getLogger(__name__)
 
 
 SYSTEM_PROMPT = """You are the head writer for "INFINITE PAWN" (besticandois.com), a sharp, deadpan American cable reality TV show inspired by Pawn Stars, set at "Gold & Aluminum Pawn" in Las Vegas, Nevada.
@@ -371,7 +375,7 @@ def _extract_json(text: str) -> dict[str, Any]:
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start == -1 or end == -1 or end <= start:
-        raise ValueError(f"LLM output did not contain a JSON object: {cleaned[:300]}")
+        raise ValueError("Scriptwriter returned no JSON object in its final answer")
     return json.loads(cleaned[start : end + 1])
 
 
@@ -815,6 +819,34 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             shots=hydrated_shots,
         )
 
+    def _request_json(self, payload: dict[str, Any], headers: dict[str, str], timeout: int) -> dict[str, Any]:
+        options = dict(payload, response_format={"type": "json_object"})
+        if self.settings.llm_model == "spark":
+            options["chat_template_kwargs"] = {"enable_thinking": False}
+        else:
+            options["reasoning_effort"] = "low"
+        while True:
+            resp = requests.post(f"{self.settings.llm_url}/chat/completions", headers=headers, json=options, timeout=timeout)
+            if resp.status_code == 400:
+                unsupported = next((key for key in ("chat_template_kwargs", "reasoning_effort", "response_format")
+                                    if key in options and key in resp.text), None)
+                if unsupported:
+                    del options[unsupported]
+                    continue
+            resp.raise_for_status()
+            break
+        body = resp.json()
+        choice = body["choices"][0]
+        content = choice["message"].get("content") or ""
+        finish = choice.get("finish_reason") or "unspecified"
+        tokens = (body.get("usage") or {}).get("completion_tokens")
+        if finish == "length":
+            raise OverflowError(f"Scriptwriter reached its output limit ({tokens} tokens)")
+        try:
+            return _extract_json(content)
+        except ValueError as exc:
+            raise ValueError(f"Invalid script JSON (finish={finish}, output_tokens={tokens}, answer_chars={len(content)})") from exc
+
     def _polish_dialogue(self, raw: dict[str, Any], *, headers: dict[str, str]) -> dict[str, Any]:
         """Pass-2 Script Doctor: rewrite stiff/corny/illogical AI dialogue into real human Pawn Stars conversation."""
         shots = raw.get("shots") or []
@@ -873,25 +905,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             ],
             "temperature": 0.55,
             "max_tokens": 3200,
-            "reasoning_effort": "low",
         }
         try:
-            resp = requests.post(
-                f"{self.settings.llm_url}/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=120,
-            )
-            if resp.status_code == 400 and "reasoning_effort" in resp.text:
-                payload.pop("reasoning_effort", None)
-                resp = requests.post(
-                    f"{self.settings.llm_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
-                    timeout=120,
-                )
-            resp.raise_for_status()
-            polished = _extract_json(resp.json()["choices"][0]["message"].get("content") or "")
+            polished = self._request_json(payload, headers, timeout=120)
             by_idx = {int(item["index"]): str(item["dialogue"]).strip().strip('"') for item in (polished.get("shots") or []) if item.get("dialogue")}
             if by_idx:
                 for i, s in enumerate(shots):
@@ -937,34 +953,13 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             ],
             "temperature": 0.82,
             "max_tokens": 5500,
-            "response_format": {"type": "json_object"},
-            "reasoning_effort": "low",
         }
 
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
                 req_payload = dict(payload, temperature=0.82 if attempt == 0 else 0.55)
-                resp = requests.post(
-                    f"{self.settings.llm_url}/chat/completions",
-                    headers=headers,
-                    json=req_payload,
-                    timeout=180,
-                )
-                if resp.status_code == 400 and ("reasoning_effort" in resp.text or "response_format" in resp.text):
-                    req_payload.pop("reasoning_effort", None)
-                    req_payload.pop("response_format", None)
-                    resp = requests.post(
-                        f"{self.settings.llm_url}/chat/completions",
-                        headers=headers,
-                        json=req_payload,
-                        timeout=180,
-                    )
-                resp.raise_for_status()
-                body = resp.json()
-                message = body["choices"][0]["message"]
-                content = message.get("content") or ""
-                raw = _extract_json(content)
+                raw = self._request_json(req_payload, headers, timeout=180)
                 if len(raw.get("shots") or []) < 4:
                     raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
                 # Snap non-viewer prices to realistic cash denominations (never $351!)
@@ -978,6 +973,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 return self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
             except Exception as exc:
                 last_exc = exc
+                if isinstance(exc, OverflowError):
+                    payload["max_tokens"] = min(12288, payload["max_tokens"] + 3072)
+                log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
         if not allow_fallback and last_exc is not None:
             raise last_exc
         return self.fallback_episode(

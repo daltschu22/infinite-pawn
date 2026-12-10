@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from collections import deque
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import time
 from typing import Any
+from urllib.parse import urlsplit
 from urllib.request import urlopen
+from uuid import UUID
+
+from pydantic import BaseModel, Field
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -19,6 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from .config import Settings, load_show_bible
 from .db import Store
 from .spark_mode import SparkModeClient
+from .studio_jobs import StudioQueue, producer_processes
 
 
 log = logging.getLogger(__name__)
@@ -32,31 +37,21 @@ def _read_log_tail(log_path: Path, max_lines: int = 80) -> list[str]:
     if not log_path.is_file():
         return []
     try:
-        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-            return [ln.rstrip("\n") for ln in deque(fh, maxlen=max_lines)]
+        # Read from the end so frequent status polls stay cheap as the producer log grows.
+        with log_path.open("rb") as fh:
+            offset = fh.seek(0, 2)
+            chunks: deque[bytes] = deque()
+            newlines = 0
+            while offset and newlines <= max_lines:
+                size = min(offset, 8192)
+                offset -= size
+                fh.seek(offset)
+                chunk = fh.read(size)
+                chunks.appendleft(chunk)
+                newlines += chunk.count(b"\n")
+            return b"".join(chunks).decode("utf-8", errors="replace").splitlines()[-max_lines:]
     except OSError:
         return []
-
-
-def _find_producer_processes() -> list[dict[str, Any]]:
-    procs: list[dict[str, Any]] = []
-    try:
-        out = subprocess.check_output(["ps", "-eo", "pid,etime,args"], text=True, timeout=3)
-    except Exception:
-        return procs
-    for raw in out.splitlines()[1:]:
-        parts = raw.strip().split(None, 2)
-        if len(parts) < 3:
-            continue
-        pid_s, etime, cmd = parts
-        match = re.match(
-            r"^(?:(?:\S*/)?python[\d.]*\s+(?:-\S+\s+)*(?:infinite_pawn\.cli|(?:\S*/)?infinite-pawn)|"
-            r"(?:\S*/)?infinite-pawn)\s+(?:--verbose\s+|-v\s+)?(produce|render|write)\b",
-            cmd,
-        )
-        if match:
-            procs.append({"pid": int(pid_s), "elapsed": etime, "command": match.group(1)})
-    return procs
 
 
 def _parse_active_activity(log_lines: list[str], running: bool) -> dict[str, Any]:
@@ -144,10 +139,18 @@ def _read_timings(path: Path) -> list[dict[str, Any]]:
     return list(reversed(rows))
 
 
-def create_studio_app(settings: Settings | None = None, *, public_url: str = "https://besticandois.com") -> FastAPI:
+class BatchRequest(BaseModel):
+    request_id: UUID
+    count: int = Field(strict=True, ge=1, le=500)
+
+
+def create_studio_app(
+    settings: Settings | None = None, *, public_url: str = "https://besticandois.com", control_origin: str = ""
+) -> FastAPI:
     cfg = settings or Settings.from_env()
     bible = load_show_bible(cfg.bible_path)
     store = Store(cfg.db_path, read_only=True)
+    jobs = StudioQueue(cfg.db_path) if control_origin else None
     spark_mode = SparkModeClient(cfg.spark_mode_url)
 
     app = FastAPI(
@@ -163,9 +166,17 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
     storage_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
 
     @app.middleware("http")
-    async def readonly_and_headers(request: Request, call_next):
+    async def studio_access(request: Request, call_next):
         if request.method not in ("GET", "HEAD"):
-            return JSONResponse({"detail": "Read-only local status console"}, status_code=405)
+            if not jobs or request.method != "POST" or not request.url.path.startswith("/api/studio/batches"):
+                return JSONResponse({"detail": "Method not allowed"}, status_code=405)
+            if request.headers.get("origin") != control_origin or request.headers.get("host") != urlsplit(control_origin).netloc:
+                return JSONResponse({"detail": "Open Studio on the home network to manage generation"}, status_code=403)
+            if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                return JSONResponse({"detail": "Expected JSON"}, status_code=415)
+            size = request.headers.get("content-length", "")
+            if not size.isdecimal() or int(size) > 2048:
+                return JSONResponse({"detail": "Invalid request size"}, status_code=413)
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -223,10 +234,28 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
     def api_health() -> dict[str, Any]:
         return {"ok": True, "service": "infinite-pawn-studio"}
 
+    if jobs is not None:
+        @app.post("/api/studio/batches", status_code=202)
+        def enqueue(body: BatchRequest) -> dict[str, str]:
+            try:
+                jobs.enqueue(str(body.request_id), body.count)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {"id": str(body.request_id)}
+
+        @app.post("/api/studio/batches/{batch_id}/retry", status_code=202)
+        def retry(batch_id: UUID) -> dict[str, bool]:
+            if not jobs.retry(str(batch_id)):
+                raise HTTPException(status_code=409, detail="Only a failed batch can be retried")
+            return {"queued": True}
+
     @app.get("/api/studio/overview")
     def api_studio_overview() -> dict[str, Any]:
         counts = store.count_by_status()
-        procs = _find_producer_processes()
+        procs = producer_processes()
+        batches = jobs.recent() if jobs is not None else None
+        if not batches or not any(b["status"] == "running" for b in batches):
+            procs = [p for p in procs if p["command"] != "studio-work"]
         log_path = cfg.data_dir / "batch.log"
         log_lines = _read_log_tail(log_path, max_lines=60)
         activity = _parse_active_activity(log_lines, running=bool(procs))
@@ -265,10 +294,13 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
         # Use latest warm-ComfyUI timing when available for realistic ETA
         eta_per_ep_sec = latest_sec if latest_sec > 0 else 2040.0
         queued_total = int(counts.get("scripted", 0)) + int(counts.get("rendering", 0))
+        if batches:
+            queued_total += sum(b["requested"] - b["written"] for b in batches if b["status"] in ("queued", "running"))
 
         return {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "show_title": bible["show"]["title"],
+            "batches": batches,
             "producer": {
                 "running": bool(procs),
                 "processes": procs,
@@ -303,10 +335,11 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
         }
 
     @app.get("/api/studio/episodes")
-    def api_studio_episodes(status: str | None = None, limit: int = 200) -> dict[str, Any]:
-        eps = store.list_episodes(status=status or None, limit=min(500, max(1, limit)))
+    def api_studio_episodes(status: str | None = None, limit: int = 200, offset: int = 0, search: str = "") -> dict[str, Any]:
+        limit = min(500, max(1, limit))
+        eps = store.list_episodes(status=status or None, limit=limit + 1, offset=max(0, offset), search=search)
         out = []
-        for e in eps:
+        for e in eps[:limit]:
             ep_dir = cfg.episodes_dir / e.episode_id
             mp4 = Path(e.video_path) if e.video_path else (ep_dir / "episode.mp4")
             mp4_bytes = mp4.stat().st_size if mp4.is_file() else 0
@@ -341,7 +374,7 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
                     "rendered_at": e.rendered_at,
                 }
             )
-        return {"episodes": out}
+        return {"episodes": out, "has_more": len(eps) > limit}
 
     @app.get("/api/studio/episodes/{episode_id}")
     def api_studio_episode_detail(episode_id: str) -> dict[str, Any]:
@@ -349,7 +382,13 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
         if not ep:
             raise HTTPException(status_code=404, detail="Episode not found")
         ep_dir = cfg.episodes_dir / ep.episode_id
-        clips = sorted(p.name for p in (ep_dir / "clips").glob("shot_*.mp4")) if (ep_dir / "clips").is_dir() else []
+        clips = []
+        for clip in sorted((ep_dir / "clips").glob("shot_*.mp4")):
+            try:
+                saved = clip.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            clips.append({"name": clip.stem, "saved_at": datetime.fromtimestamp(saved, timezone.utc).isoformat()})
         kfs = sorted(p.name for p in (ep_dir / "keyframes").glob("shot_*.png")) if (ep_dir / "keyframes").is_dir() else []
         mp4 = Path(ep.video_path) if ep.video_path else (ep_dir / "episode.mp4")
         return {
@@ -358,6 +397,8 @@ def create_studio_app(settings: Settings | None = None, *, public_url: str = "ht
             "duration_sec": ep.duration_sec,
             "error": ep.error,
             "has_video": mp4.is_file(),
+            "rendered_at": ep.rendered_at,
+            "clips": clips,
             "clips_rendered": len(clips),
             "keyframes_rendered": len(kfs),
             "script": json.loads(ep.script_json),
