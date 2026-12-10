@@ -25,7 +25,7 @@ STYLE & TONE:
 - Study real Pawn Stars: it is NOT just absurd/cursed memes. Half the charm is genuinely fascinating, rare, cool, or oddly specific historical/vintage items — mixed with sharp pawn-shop economics, colorful Las Vegas characters, real back-and-forth haggling, dry humor, and occasional surprises.
 - Draw from rich variety: Cold War & Space Race artifacts, golden-era Las Vegas casino memorabilia, Victorian/1800s brass tools & maritime instruments, rare 1970s–90s prototype electronics/arcade gear, Hollywood stunt/movie props, antique musical instruments, sports & motorsport history, obscure Americana, rare first editions, AND occasional wildly bizarre oddities.
 - Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and Brick still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes Brick buys it, sometimes the seller walks out!
-- Vary the cast spotlight: Brick (sharp bald boss who loves dropping real historical trivia and negotiating), Chumbo (goofy lovable associate who misunderstands history or wants to test-drive/play with the item), and Pops (grumpy silver-haired founder who hates parting with cash and delivers dry one-liners).
+- Let the staff sound like people who work together: Brick knows the history, Hoss knows what will sell, Chumbo gets curious, and Pops watches what they spend. An ordinary deal can stay between two people.
 
 CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
 - Write 100% NATURAL, RELAXED, CONVERSATIONAL AMERICAN ENGLISH — like real human beings talking casually across a Las Vegas pawn counter on History Channel.
@@ -134,7 +134,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "classic_expert",
         "weight": 16,
         "uses_expert": True,
-        "description": "FULL FEATURE EXPERT APPRAISAL DEAL (9-10 shots, ~78s). Brick isn't 100% sure on authenticity or market value, calls in a niche expert, hears the history & appraisal, then haggles hard.",
+        "description": "A short counter deal. Something about the piece is worth a second opinion. The specialist clears it up and the buyer and seller decide where that leaves them.",
         "beats": [
             ("walk_in", "customer", "Customer introduces the intriguing high-stakes historical object and states their optimistic asking price."),
             ("customer_confessional", "customer", "Customer shares the family story or estate-sale provenance behind the piece."),
@@ -172,7 +172,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "classic_expert_full",
         "weight": 24,
         "uses_expert": True,
-        "description": "FULL 2.5-MINUTE FEATURE EXPERT DEAL (18 shots, ~2m20s). Full walk-in, backstory, banter, expert authentication + valuation, and genuine 3-round counter haggling with confessionals.",
+        "description": "A full-length counter deal with time to hear how the seller got the item, see what the specialist notices, and follow the negotiation. Let the exchange find its own pace.",
         "beats": [
             ("walk_in", "customer", "Customer sets the high-stakes historical item on the counter, introduces it, and names their ambitious asking price."),
             ("customer_confessional", "customer", "Customer shares where they got the piece and what they plan to do with the cash."),
@@ -389,9 +389,11 @@ def _choose_archetype(archetype_id: str | None = None, episode_length: str = "fu
     if mode == "short":
         pool = EPISODE_ARCHETYPES_SHORT
     elif mode == "mixed":
-        pool = all_archs
+        pool = random.choice((EPISODE_ARCHETYPES_SHORT, EPISODE_ARCHETYPES_FULL))
     else:
         pool = EPISODE_ARCHETYPES_FULL
+    uses_expert = random.random() < 0.70
+    pool = [a for a in pool if a["uses_expert"] == uses_expert]
     weights = [a["weight"] for a in pool]
     return random.choices(pool, weights=weights, k=1)[0]
 
@@ -411,11 +413,11 @@ class EpisodeWriter:
         requested_price: int | None = None,
         submitted_by: str = "",
         notes: str = "",
+        pitched_item: str = "",
+        consider_returning_guest: bool = False,
     ) -> str:
         cast = self.bible["cast"]
-        category_pick = random.choice(ITEM_CATEGORIES)
         customer_demo = random.choice(CUSTOMER_DEMOGRAPHICS)
-        expert_arch = random.choice(self.bible.get("expert_archetypes", ["eccentric museum curator"]))
         recent_block = "\n".join(f"- {name}" for name in recent_items[:120]) or "(none yet)"
         ledger_block = "\n".join(f"- {name}" for name in ledger_items[:8]) or "(shelf is empty)"
 
@@ -464,23 +466,25 @@ class EpisodeWriter:
                 f"\nVIEWER SUBMISSION (REQUIRED PREMISE): The customer MUST bring in: "
                 f'"{requested_item}"{price_hint}. Submitted by {submitted_by or "a viewer"}.{note_hint}\n'
             )
+        elif pitched_item:
+            premise_instruction = f"\nThe walk-in has already brought this item: {pitched_item!r}. Use that exact item_name.\n"
         else:
             premise_instruction = (
-                f"\nCategory inspiration: **{category_pick}**.\n"
+                f"\nCategory inspiration: **{random.choice(ITEM_CATEGORIES)}**.\n"
                 "Invent a brand-new, visually striking, genuinely intriguing or uniquely quirky historical/vintage item. "
                 "Do NOT overuse 'cursed' or 'haunted' clichés, and do NOT repeat anything from the recent items list.\n"
             )
 
-        exit_vibes = random.choice([
-            "grabbing a steak dinner downtown",
-            "putting the cash toward fixing their truck",
-            "trying their luck at blackjack on Fremont Street",
-            "putting it back in the garage for another ten years",
-            "listing it online for collectors instead",
-            "treating their spouse to a Vegas show tonight",
-            "heading straight to the craps table",
-            "buying a giant yard-long drink on the Strip",
-        ])
+        casting = "The shop handles this appraisal at the counter."
+        if archetype["uses_expert"]:
+            casting = ("Someone at the counter calls a specialist to settle a concrete question about this object. "
+                       "Let the specialist inspect it and give their own opinion. Create a one-off guest whose "
+                       "day job plausibly gives them that knowledge.")
+            if consider_returning_guest and (pitched_item or requested_item):
+                roster = "\n".join(f"- {name}: {profile['specialty']}" for name, profile in self.bible["returning_experts"].items())
+                casting += (" You can instead use a familiar contact if their actual specialty answers the question. "
+                            "Keep the object, provenance and reason for the call intact. A loose connection is reason "
+                            "to use a one-off guest. For a returning guest, use the exact name in expert_name.\n" + roster)
 
         # Dynamically vary beat count on longer archetypes so episodes naturally span 4 to 10 shots (~30s to ~85s)!
         raw_beats = list(archetype["beats"])
@@ -504,9 +508,9 @@ class EpisodeWriter:
             )
 
         expert_fields = (
-            f'  "expert_name": "Full name with title",\n'
+            f'  "expert_name": "First and last name only",\n'
             f'  "expert_credential": "Hyper-specific 4-7 word credential in ALL CAPS",\n'
-            f'  "expert_visual_prompt": "Photorealistic candid reality-TV portrait of the expert ({expert_arch})",\n'
+            f'  "expert_visual_prompt": "Candid reality-TV portrait of this specialist in everyday work clothes",\n'
             f'  "expert_voice": "Concise voice description (pitch, cadence, personality)",\n'
             if archetype["uses_expert"]
             else '  "expert_name": "",\n  "expert_credential": "",\n  "expert_visual_prompt": "",\n  "expert_voice": "",\n'
@@ -524,16 +528,19 @@ class EpisodeWriter:
                 f"{joined}\n"
             )
 
+        staff = "\n".join(f"- {key}: {person['name']}. {person['role']}" for key, person in cast.items())
         return f"""Write one complete episode of INFINITE PAWN using archetype: **{archetype['id']}**
-Archetype rule: {archetype['description']}
+Story outline: {archetype['description']}
 {premise_instruction}
+{casting}
 Outcome requirement: {outcome_hint}
-Suggested exit-interview vibe (vary freely): {exit_vibes}
 {style_reference_block}
-Fixed Regular Cast:
-- Brick ({cast['brick']['chyron_title']}): {cast['brick']['role']}
-- Chumbo ({cast['chumbo']['chyron_title']}): {cast['chumbo']['role']}
-- Pops ({cast['pops']['chyron_title']}): {cast['pops']['role']}
+Available shop staff (speaker key, on-screen name and role):
+{staff}
+Use whoever would naturally handle this deal. Any of the staff can take the lead, make a call or negotiate.
+Let the seller's object and the shop's offer carry the conversation. The speaker assignments and cuts below
+are suggestions. Keep the walk-in, the decision and any requested specialist visit. Skip banter, extra
+counteroffers or a confessional when they add nothing.
 
 Recent items already used (DO NOT repeat):
 {recent_block}
@@ -541,7 +548,7 @@ Recent items already used (DO NOT repeat):
 Items currently sitting in the shop (optional brief callback):
 {ledger_block}
 
-Return ONE JSON object with this EXACT structure ({len(shots_schema)} shots matching the exact beats below):
+Return ONE JSON object with this structure. Use the beat keys below for the shots you keep, in story order:
 {{
   "archetype": "{archetype['id']}",
   "title": "Short punchy episode title (3-6 words)",
@@ -590,6 +597,12 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         expert_name = str(raw.get("expert_name", "")).strip()
         expert_cred = str(raw.get("expert_credential", "")).strip()
         expert_voice = str(raw.get("expert_voice", "dry scholarly voice")).strip()
+        expert_visual = str(raw.get("expert_visual_prompt") or "").strip()
+        profile = self.bible.get("returning_experts", {}).get(expert_name)
+        if profile:
+            expert_cred = profile["credential"]
+            expert_visual = profile["appearance"]
+            expert_voice = profile["voice"]
 
         default_frames = nearest_valid_frames(self.settings.video_frames)
         style = self.bible["show"]["visual_style"]
@@ -674,6 +687,8 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 voice_desc = customer_voice
 
             cast_refs = list(cfg["cast_refs"])
+            if speaker in cast and cast_refs[0] in cast and speaker != cast_refs[0]:
+                cast_refs = [speaker, *(ref for ref in cast_refs[1:] if ref != speaker)]
             if speaker not in cast_refs:
                 cast_refs.insert(0, speaker)
             cast_refs = cast_refs[:2]
@@ -690,6 +705,8 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                     ref_parts.append(f"the goofy heavyset associate in a backwards cap from image {img_num}")
                 elif role_key == "pops":
                     ref_parts.append(f"the grumpy silver-haired elderly founder from image {img_num}")
+                elif role_key == "corey":
+                    ref_parts.append(f"the younger shop manager with tattooed forearms from image {img_num}")
                 elif role_key == "expert":
                     ref_parts.append(f"the specialist appraiser from image {img_num}")
                 else:
@@ -727,7 +744,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             else:
                 position = (
                     "behind the narrow glass display counter angled 3/4 toward the customer off-frame"
-                    if speaker in ("brick", "chumbo", "pops")
+                    if speaker in cast
                     else "on the customer side of the narrow glass counter angled 3/4 toward the pawn owner off-frame"
                 )
                 scene_clause = (
@@ -808,7 +825,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             customer_voice=customer_voice,
             expert_name=expert_name,
             expert_credential=expert_cred,
-            expert_visual_prompt=str(raw.get("expert_visual_prompt") or "").strip(),
+            expert_visual_prompt=expert_visual,
             expert_voice=expert_voice,
             bumper_tagline=str(
                 raw.get("bumper_tagline")
@@ -882,8 +899,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             "   - Brick (the bald boss): sharp, pragmatic, dry Vegas humor, talks about shop overhead and resale margin.\n"
             "   - Chumbo (floor associate): laid-back, genuinely funny deadpan goofiness, never cartoon-stupid.\n"
             "   - Pops (the Old Man / founder): gruff, blunt, dry one-liners, zero patience for nonsense.\n"
+            "   - Hoss (corey, shop manager): matter-of-fact, experienced at sizing up a deal.\n"
             "   - Customers & Experts: sound like real normal people, NOT actors reading ad copy.\n"
-            "   - ALWAYS use our show's parody names (Brick, Chumbo, Pops, Gold & Aluminum Pawn) in dialogue — never slip in real-life names like Rick or Chumlee.\n"
+            "   - Use our show's names (Brick, Hoss, Chumbo, Pops, Gold & Aluminum Pawn) when addressing people.\n"
             f"4. Keep exact price facts consistent (asking=${ask:,}, appraised=${appraised:,}, final_offer=${offer:,}, deal_closed={closed}).\n"
             "5. Keep each line to 14-24 natural spoken words (1 or 2 smooth sentences) so it speaks cleanly in 5-7 seconds.\n"
             'Return ONLY a JSON object: {"shots": [{"index": 1, "dialogue": "..."}, ...]}.'
@@ -893,6 +911,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             f"Episode: {raw.get('title', '')}\n"
             f"Item: {item_name}\n"
             f"Customer: {customer} ({raw.get('customer_occupation', '')})\n"
+            f"Visiting appraiser: {raw.get('expert_name') or 'none'}\n"
             f"Outcome: ask=${ask:,}, value=${appraised:,}, offer=${offer:,}, deal_closed={closed}\n\n"
             f"Draft dialogue to rewrite naturally:\n{json.dumps(lines_in, indent=2)}"
         )
@@ -932,6 +951,35 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
     ) -> EpisodeScript:
         """Generate a full structured episode script via the configured OpenAI-compatible LLM."""
         archetype = _choose_archetype(archetype_id, episode_length=self.settings.episode_length)
+        headers = {"Content-Type": "application/json"}
+        if self.settings.llm_api_key:
+            headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
+
+        # Only show the writer the guest roster after the item is fixed. Most visits use a one-off.
+        consider_returning_guest = (
+            archetype["uses_expert"] and bool(self.bible.get("returning_experts")) and random.random() < 0.35
+        )
+        pitched_item = ""
+        if consider_returning_guest and not requested_item:
+            pitch = (
+                f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
+                f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
+                f"Recent items to avoid duplicating: {json.dumps((recent_items or [])[:40])}. "
+                'Return only {"item_name":"a concrete, distinctive item name under 65 characters"}.'
+            )
+            try:
+                pitch_payload = {
+                    "model": self.settings.llm_model,
+                    "temperature": 0.9,
+                    "max_tokens": 256,
+                    "messages": [{"role": "user", "content": pitch}],
+                }
+                idea = self._request_json(pitch_payload, headers, timeout=30)
+                if isinstance(idea.get("item_name"), str):
+                    pitched_item = idea["item_name"].strip()
+            except (requests.RequestException, ValueError, OverflowError) as exc:
+                log.info("Item pitch unavailable, continuing with a one-off specialist: %s", exc)
+
         user_prompt = self._build_user_prompt(
             archetype=archetype,
             recent_items=recent_items or [],
@@ -940,10 +988,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             requested_price=requested_price,
             submitted_by=submitted_by,
             notes=notes,
+            pitched_item=pitched_item,
+            consider_returning_guest=consider_returning_guest,
         )
-        headers = {"Content-Type": "application/json"}
-        if self.settings.llm_api_key:
-            headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
 
         payload: dict[str, Any] = {
             "model": self.settings.llm_model,
@@ -962,6 +1009,8 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 raw = self._request_json(req_payload, headers, timeout=180)
                 if len(raw.get("shots") or []) < 4:
                     raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
+                if pitched_item and str(raw.get("item_name", "")).strip().casefold() != pitched_item.casefold():
+                    raise ValueError(f"Keep the selected item_name exactly as written: {pitched_item!r}")
                 # Snap non-viewer prices to realistic cash denominations (never $351!)
                 if not (requested_price and int(requested_price) > 0) and raw.get("asking_price"):
                     raw["asking_price"] = _round_pawn_price(float(raw["asking_price"]))
@@ -970,11 +1019,21 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 if raw.get("final_offer"):
                     raw["final_offer"] = _round_pawn_price(float(raw["final_offer"]))
                 raw = self._polish_dialogue(raw, headers=headers)
-                return self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
+                script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
+                call = next((i for i, shot in enumerate(script.shots) if
+                             shot.beat == "call_buddy" and shot.speaker in self.bible["cast"]), None)
+                if archetype["uses_expert"]:
+                    if call is None or not any(s.speaker == "expert" for s in script.shots[call + 1:]):
+                        raise ValueError("Include a call_buddy shot from the shop and let the expert speak afterward.")
+                elif call is not None or any(s.speaker == "expert" for s in script.shots):
+                    raise ValueError("Let the shop handle this deal themselves.")
+                return script
             except Exception as exc:
                 last_exc = exc
                 if isinstance(exc, OverflowError):
                     payload["max_tokens"] = min(12288, payload["max_tokens"] + 3072)
+                elif isinstance(exc, ValueError):
+                    payload["messages"][-1] = {"role": "user", "content": f"{user_prompt}\nRevision needed: {exc}"}
                 log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
         if not allow_fallback and last_exc is not None:
             raise last_exc

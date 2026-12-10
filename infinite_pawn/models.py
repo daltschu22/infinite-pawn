@@ -13,7 +13,7 @@ class ShotSpec:
     index: int
     beat: str  # walk_in | customer_confessional | call_buddy | expert_appraisal | brick_confessional | haggle | exit_interview
     set_name: str  # counter_wide | confessional | parking_lot
-    speaker: str  # brick | chumbo | pops | customer | expert
+    speaker: str  # shop cast key, customer, or expert
     speaker_display: str
     voice_description: str
     dialogue: str
@@ -21,7 +21,7 @@ class ShotSpec:
     camera: str
     keyframe_prompt: str
     include_item: bool = True
-    cast_refs: list[str] = field(default_factory=list)  # subset of ["brick","chumbo","pops","customer","expert"]
+    cast_refs: list[str] = field(default_factory=list)
     chyron_title: str = ""
     chyron_subtitle: str = ""
     chyron_badge: str = ""  # e.g. "ASKING: $45,000" or "OFFER: $14"

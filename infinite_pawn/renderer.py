@@ -6,6 +6,8 @@ import hashlib
 import logging
 import math
 from pathlib import Path
+import shutil
+import tempfile
 from typing import Any
 
 from .backends.base import MediaBackend
@@ -229,8 +231,10 @@ class EpisodeRenderer:
         # Compose real-set multi-ref keyframes whenever real Pawn Stars plates exist (prevents mismatched stills/empty AI malls!)
         skip_keyframe_edit = (use_ref2va or use_comfy_video) and not has_real_plates
         stills_dir = self.settings.bible_assets_dir / "stills"
-        has_all_stills = all((stills_dir / f"{sp}.jpg").is_file() for sp in ("rick", "chumlee", "old_man"))
-        bible_assets = {} if ((use_ref2va or use_comfy_video) and (has_all_stills or has_real_plates)) else self.ensure_show_bible(force=False)
+        cast_aliases = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}
+        cast_in_episode = {ref for shot in script.shots for ref in shot.cast_refs if ref in self.bible["cast"]}
+        has_cast_stills = all((stills_dir / f"{cast_aliases.get(ref, ref)}.jpg").is_file() for ref in cast_in_episode)
+        bible_assets = {} if (use_ref2va or use_comfy_video) and has_cast_stills else self.ensure_show_bible(force=False)
         ep_dir = self.settings.episodes_dir / script.episode_id
         refs_dir = ep_dir / "refs"
         kf_dir = ep_dir / "keyframes"
@@ -242,6 +246,8 @@ class EpisodeRenderer:
         w, h = self.settings.video_width, self.settings.video_height
         style = self.bible["show"]["visual_style"]
         voices_dir = self.settings.bible_assets_dir / "voices"
+        returning_guest = script.expert_name in self.bible.get("returning_experts", {})
+        expert_identity = f"regular:{script.expert_name}" if returning_guest else script.episode_id
 
         # --- PHASE 0: VOICE REFS (SINGLE-HOP FOR REF2VA vs BATCH DRAMA 3 FOR INFINITETALK/LTX-2.5) ---
         # MiniMax H3 Ref2VA clones voice timbre directly from <Audio 1> while generating speech from text.
@@ -253,7 +259,7 @@ class EpisodeRenderer:
         if use_ref2va:
             for shot in script.shots:
                 shot_frame_counts[shot.index] = frames_for_dialogue_ref2va(shot.dialogue)
-                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
                 ref_wav = voices_dir / f"{shot.speaker}.wav"
                 if not ref_wav.is_file():
                     ref_wav = voices_dir / f"{voice_alias}.wav"
@@ -261,7 +267,8 @@ class EpisodeRenderer:
                     vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
                     vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
                     dname = script.customer_name if shot.speaker == "customer" else script.expert_name
-                    g_wav, _ = _pick_guest_voice(voices_dir, script.episode_id, shot.speaker, vis, vdesc, dname)
+                    identity = expert_identity if shot.speaker == "expert" else script.episode_id
+                    g_wav, _ = _pick_guest_voice(voices_dir, identity, shot.speaker, vis, vdesc, dname)
                     if g_wav is not None:
                         ref_wav = g_wav
                 if ref_wav.is_file():
@@ -277,7 +284,7 @@ class EpisodeRenderer:
                     if existing_dur > 0.5:
                         shot_frame_counts[shot.index] = frames_for_audio_duration(existing_dur)
                     continue
-                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
                 ref_wav = voices_dir / f"{shot.speaker}.wav"
                 ref_txt_path = voices_dir / f"{shot.speaker}.txt"
                 if not ref_wav.is_file():
@@ -288,7 +295,8 @@ class EpisodeRenderer:
                     vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
                     vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
                     dname = script.customer_name if shot.speaker == "customer" else script.expert_name
-                    g_wav, g_txt = _pick_guest_voice(voices_dir, script.episode_id, shot.speaker, vis, vdesc, dname)
+                    identity = expert_identity if shot.speaker == "expert" else script.episode_id
+                    g_wav, g_txt = _pick_guest_voice(voices_dir, identity, shot.speaker, vis, vdesc, dname)
                     if g_wav is not None:
                         ref_wav, ref_text = g_wav, g_txt
                 drama_takes.append(
@@ -336,23 +344,28 @@ class EpisodeRenderer:
                 seed=_stable_seed(f"{script.episode_id}:customer"),
             )
 
-        uses_expert = any("expert" in s.cast_refs for s in script.shots) and bool(script.expert_visual_prompt)
+        uses_expert = any("expert" in s.cast_refs for s in script.shots)
         if uses_expert and not (skip_existing and expert_ref.is_file()):
-            log.info("[%s] Generating expert portrait: %s", script.episode_id, script.expert_name)
-            self.backend.generate_image(
-                f"{script.expert_visual_prompt} Medium close-up portrait inside a Las Vegas pawn shop. {style}",
-                expert_ref,
-                width=w,
-                height=h,
-                seed=_stable_seed(f"{script.episode_id}:expert"),
-            )
+            cached_ref = self.settings.bible_assets_dir / "experts" / f"{_stable_seed(expert_identity)}.png"
+            if returning_guest and cached_ref.is_file():
+                shutil.copyfile(cached_ref, expert_ref)
+            else:
+                log.info("[%s] Generating expert portrait: %s", script.episode_id, script.expert_name)
+                self.backend.generate_image(
+                    f"{script.expert_visual_prompt or script.expert_credential} Medium close-up portrait inside a Las Vegas pawn shop. {style}",
+                    expert_ref, width=w, height=h, seed=_stable_seed(f"{expert_identity}:expert"),
+                )
+                if returning_guest:
+                    cached_ref.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=cached_ref.parent) as tmp:
+                        portrait = Path(tmp) / "portrait.png"
+                        shutil.copyfile(expert_ref, portrait)
+                        portrait.replace(cached_ref)
 
-        role_image_map: dict[str, Path] = {
-            "brick": stills_dir / "rick.jpg" if (stills_dir / "rick.jpg").is_file() else bible_assets.get("cast:brick", stills_dir / "rick.jpg"),
-            "chumbo": stills_dir / "chumlee.jpg" if (stills_dir / "chumlee.jpg").is_file() else bible_assets.get("cast:chumbo", stills_dir / "chumlee.jpg"),
-            "pops": stills_dir / "old_man.jpg" if (stills_dir / "old_man.jpg").is_file() else bible_assets.get("cast:pops", stills_dir / "old_man.jpg"),
-            "customer": customer_ref,
-        }
+        role_image_map: dict[str, Path] = {"customer": customer_ref}
+        for key in self.bible["cast"]:
+            still = stills_dir / f"{cast_aliases.get(key, key)}.jpg"
+            role_image_map[key] = still if still.is_file() else bible_assets.get(f"cast:{key}", still)
         if uses_expert and expert_ref.is_file():
             role_image_map["expert"] = expert_ref
 
@@ -366,7 +379,7 @@ class EpisodeRenderer:
                 continue
 
             # Solo regular-cast confessionals use their authentic verified History-Channel confessional stills directly!
-            if has_real_plates and shot.set_name == "confessional" and shot.speaker in ("brick", "chumbo", "pops"):
+            if has_real_plates and shot.set_name == "confessional" and shot.speaker in self.bible["cast"]:
                 cast_still = role_image_map.get(shot.speaker)
                 if cast_still and cast_still.is_file():
                     keyframes[-1] = cast_still
@@ -477,11 +490,7 @@ class EpisodeRenderer:
                     # Chumlee (chumbo) or Old Man (pops) behind the real Gold & Silver counter with customer + item!
                     shot_is_two_shot[shot.index] = True
                     cast_ref = role_image_map.get(shot.speaker, stills_dir / "chumlee.jpg")
-                    cast_desc = (
-                        "the heavyset man with long dark hair and beard wearing a black Gold & Silver pawn shirt"
-                        if shot.speaker == "chumbo"
-                        else "the grumpy silver-haired older man in a dark shirt and black vest"
-                    )
+                    cast_desc = self.bible["cast"][shot.speaker]["appearance"].strip()
                     ref_list = [plate_two, cast_ref, customer_ref, item_ref]
                     edit_prompt = (
                         f"Edit the real Pawn Stars counter two-shot from image 1: replace the bald man on the left behind the "
@@ -549,7 +558,7 @@ class EpisodeRenderer:
             # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> / driving audio
             spoken_wav = shot_voice_wavs.get(shot.index)
             if not spoken_wav:
-                voice_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
                 cand = voices_dir / f"{shot.speaker}.wav"
                 if not cand.is_file():
                     cand = voices_dir / f"{voice_alias}.wav"
@@ -562,7 +571,7 @@ class EpisodeRenderer:
             elif skip_keyframe_edit:
                 ref_imgs = []
                 # Prefer set-specific real cast still (e.g. rick_counter_wide.jpg vs rick_confessional.jpg) when available
-                sp_alias = {"brick": "rick", "chumbo": "chumlee", "pops": "old_man"}.get(shot.speaker, shot.speaker)
+                sp_alias = cast_aliases.get(shot.speaker, shot.speaker)
                 set_still = stills_dir / f"{sp_alias}_{shot.set_name}.jpg"
                 lead = set_still if set_still.is_file() else role_image_map.get(shot.speaker)
                 if lead and lead.is_file():

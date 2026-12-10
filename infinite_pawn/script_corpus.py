@@ -301,9 +301,9 @@ def build_structured_writer_sft(
 
     sys_distill = (
         "You convert real Pawn Stars episode transcripts into tight, broadcast-ready 5-to-7-shot JSON scripts "
-        "for Infinite Pawn (set at Gold & Aluminum Pawn with cast: brick, chumbo, pops, customer, and optional expert). "
+        "for Infinite Pawn (Gold & Aluminum Pawn; speaker keys brick, corey, chumbo, pops, customer, expert). "
         "Preserve the authentic item, real history trivia, real verbal cadence, dry Vegas humor, and real haggle numbers, "
-        "adapting cast names (Rick->Brick, Chumlee->Chumbo, Old Man->Pops) and tightening each shot's dialogue to 10-20 crisp words. "
+        "adapting cast names (Rick->Brick, Corey->Hoss, Chumlee->Chumbo, Old Man->Pops) and tightening each shot's dialogue to 10-20 crisp words. "
         "Return ONLY valid JSON."
     )
 
