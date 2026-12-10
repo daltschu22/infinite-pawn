@@ -113,20 +113,9 @@ def probe_stream_durations(video_path: Path) -> tuple[float, float]:
     return v_dur, a_dur
 
 
-def render_chyron_overlay(
-    shot: ShotSpec,
-    bible: dict[str, Any],
-    *,
-    width: int,
-    height: int,
-    output_path: Path,
-) -> Path:
-    """Create a transparent RGBA PNG with reality-TV brass lower-third chyron and corner channel bug."""
-    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+def _draw_channel_bug(draw: ImageDraw.ImageDraw, bible: dict[str, Any], width: int) -> None:
+    """Draw the persistent top-right LIVE channel bug onto an RGBA overlay."""
     scale = width / 864.0
-
-    # --- Top-right subtle LIVE channel bug ---
     bug_font = _load_font(max(11, int(13 * scale)), bold=True)
     bug_label = str(bible["show"].get("domain") or bible["show"]["title"]).upper()
     lb = draw.textbbox((0, 0), bug_label, font=bug_font)
@@ -141,12 +130,45 @@ def render_chyron_overlay(
         outline=(212, 168, 67, 235),
         width=max(1, int(2 * scale)),
     )
-    # Red live dot
     dot_r = int(4.5 * scale)
     dot_cx = bug_x + int(14 * scale)
     dot_cy = bug_y + bug_h // 2
     draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(225, 45, 45, 255))
     draw.text((dot_cx + int(10 * scale), bug_y + int(7 * scale)), bug_label, font=bug_font, fill=(246, 224, 152, 245))
+
+
+def render_channel_bug(
+    bible: dict[str, Any],
+    *,
+    width: int,
+    height: int,
+    output_path: Path,
+) -> Path:
+    """Create a transparent RGBA PNG containing only the persistent top-right channel bug (never fades)."""
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    _draw_channel_bug(draw, bible, width)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(output_path)
+    return output_path
+
+
+def render_chyron_overlay(
+    shot: ShotSpec,
+    bible: dict[str, Any],
+    *,
+    width: int,
+    height: int,
+    output_path: Path,
+    include_bug: bool = True,
+) -> Path:
+    """Create a transparent RGBA PNG with reality-TV brass lower-third chyron (and optional corner channel bug)."""
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    scale = width / 864.0
+
+    if include_bug:
+        _draw_channel_bug(draw, bible, width)
 
     # --- Lower-third History-Channel style brass chyron ---
     if shot.chyron_title or shot.chyron_subtitle:
@@ -437,6 +459,10 @@ class EpisodeCompositor:
 
         segments: list[Path] = []
 
+        # Persistent top-right channel bug (stays rock-steady across bumper, trivia card, and every cut; never fades)
+        bug_png = comp_dir / "channel_bug.png"
+        render_channel_bug(self.bible, width=w, height=h, output_path=bug_png)
+
         # 1. Opening Vegas bumper card (2.6s with punchy modern blues-rock guitar riff)
         bumper_dur = 2.6
         item_ref = ep_dir / "refs" / "item.png"
@@ -455,14 +481,24 @@ class EpisodeCompositor:
                 f"{bumper_dur:.1f}",
                 "-i",
                 str(bumper_png),
+                "-loop",
+                "1",
+                "-t",
+                f"{bumper_dur:.1f}",
+                "-i",
+                str(bug_png),
                 "-i",
                 str(bumper_audio),
-                "-vf",
-                f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st={bumper_dur - 0.25:.2f}:d=0.25,format=yuv420p",
-                "-af",
-                f"atrim=0:{bumper_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.05,"
+                "-filter_complex",
+                f"[0:v]scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st={bumper_dur - 0.25:.2f}:d=0.25[base];"
+                f"[1:v]format=rgba[bug];[base][bug]overlay=0:0:shortest=1,format=yuv420p[vout];"
+                f"[2:a]atrim=0:{bumper_dur:.2f},loudnorm=I=-16:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.05,"
                 f"afade=t=out:st={bumper_dur - 0.35:.2f}:d=0.35,aresample=44100,"
-                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur={bumper_dur:.3f},atrim=0:{bumper_dur:.3f}",
+                f"aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad=whole_dur={bumper_dur:.3f},atrim=0:{bumper_dur:.3f}[aout]",
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -506,14 +542,24 @@ class EpisodeCompositor:
                     "3.0",
                     "-i",
                     str(fact_png),
+                    "-loop",
+                    "1",
+                    "-t",
+                    "3.0",
+                    "-i",
+                    str(bug_png),
                     "-i",
                     str(trivia_audio),
-                    "-vf",
-                    f"scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st=2.75:d=0.25,format=yuv420p",
-                    "-af",
-                    "atrim=0:3.0,loudnorm=I=-18:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.1,afade=t=out:st=2.6:d=0.4,"
+                    "-filter_complex",
+                    f"[0:v]scale={w}:{h},fps=24,fade=t=in:st=0:d=0.2,fade=t=out:st=2.75:d=0.25[base];"
+                    f"[1:v]format=rgba[bug];[base][bug]overlay=0:0:shortest=1,format=yuv420p[vout];"
+                    " [2:a]atrim=0:3.0,loudnorm=I=-18:TP=-1.5:LRA=9,afade=t=in:st=0:d=0.1,afade=t=out:st=2.6:d=0.4,"
                     "aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
-                    "apad=whole_dur=3.000,atrim=0:3.000",
+                    "apad=whole_dur=3.000,atrim=0:3.000[aout]",
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "[aout]",
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -537,10 +583,10 @@ class EpisodeCompositor:
                 check=True,
             )
 
-        # 2. Compose each shot with its custom lower-third chyron + optional non-annoying SFX sting (cash register only when real music beds are active!)
+        # 2. Compose each shot with persistent static channel bug + optional fading lower-third chyron
         for shot, raw_clip in zip(script.shots, shot_clips):
             overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
-            render_chyron_overlay(shot, self.bible, width=w, height=h, output_path=overlay_png)
+            render_chyron_overlay(shot, self.bible, width=w, height=h, output_path=overlay_png, include_bug=False)
             out_seg = comp_dir / f"{shot.index:02d}_{shot.beat}.mp4"
 
             dur = max(1.0, probe_duration(raw_clip))
@@ -555,10 +601,31 @@ class EpisodeCompositor:
                 f"[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                 f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps=24,setsar=1[base];"
                 f"[1:v]format=rgba,fade=t=in:st=0.25:d=0.25:alpha=1[ovr];"
-                f"[base][ovr]overlay=0:0:shortest=1,format=yuv420p[vout]"
+                f"[2:v]format=rgba[bug];"
+                f"[base][ovr]overlay=0:0:shortest=1[withovr];"
+                f"[withovr][bug]overlay=0:0:shortest=1,format=yuv420p[vout]"
             )
 
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(raw_clip), "-loop", "1", "-t", f"{dur:.3f}", "-i", str(overlay_png)]
+            cmd = [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(raw_clip),
+                "-loop",
+                "1",
+                "-t",
+                f"{dur:.3f}",
+                "-i",
+                str(overlay_png),
+                "-loop",
+                "1",
+                "-t",
+                f"{dur:.3f}",
+                "-i",
+                str(bug_png),
+            ]
 
             # Note: FFmpeg loudnorm upsamples internally to 192 kHz, so ALWAYS resample & pad AFTER loudnorm/amix
             # so every concat segment has identical 44.1 kHz stereo audio matching its exact video duration!
@@ -574,13 +641,13 @@ class EpisodeCompositor:
                     afilter = (
                         f"[0:a]aresample=44100,aformat=channel_layouts=stereo,{speech_eq},"
                         "loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo[speech];"
-                        "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
+                        "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
                         f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
                     )
                 else:
                     afilter = (
                         f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[sil];"
-                        "[2:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[sting];"
+                        "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[sting];"
                         f"[sil][sting]amix=inputs=2:duration=first:normalize=0,{audio_tail}[aout]"
                     )
             else:
