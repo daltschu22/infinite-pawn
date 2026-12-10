@@ -412,7 +412,7 @@ class EpisodeWriter:
         category_pick = random.choice(ITEM_CATEGORIES)
         customer_demo = random.choice(CUSTOMER_DEMOGRAPHICS)
         expert_arch = random.choice(self.bible.get("expert_archetypes", ["eccentric museum curator"]))
-        recent_block = "\n".join(f"- {name}" for name in recent_items[:25]) or "(none yet)"
+        recent_block = "\n".join(f"- {name}" for name in recent_items[:120]) or "(none yet)"
         ledger_block = "\n".join(f"- {name}" for name in ledger_items[:8]) or "(shelf is empty)"
 
         is_instant_pass = archetype["id"] == "instant_fake_pass"

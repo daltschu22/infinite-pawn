@@ -51,7 +51,7 @@ class EndlessProducer:
         written: list[EpisodeScript] = []
         pending_priority = priority_submission_id
         for _ in range(count):
-            recent = self.store.recent_item_names(limit=40)
+            recent = self.store.recent_item_names(limit=150)
             ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
             sub = None
             if pending_priority is not None:
