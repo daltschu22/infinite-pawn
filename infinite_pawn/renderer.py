@@ -21,10 +21,10 @@ log = logging.getLogger(__name__)
 
 
 def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = 90, max_frames: int = 243) -> int:
-    """Compute a tight 17n+5 frame count matching natural English speech pace (~2.7 words/sec + 0.55s breath)
-    so MiniMax H3 Ref2VA never has excess dead air that causes word repetitions or awkward pauses."""
+    """Compute a tight 17n+5 frame count matching natural English speech pace (~3.25 words/sec + 0.35s breath)
+    so MiniMax H3 Ref2VA never has excess dead air that causes pre-speech mumbling or word repetitions."""
     words = max(4, len(dialogue.split()))
-    est_sec = max(3.6, min(9.8, (words / 2.7) + 0.55))
+    est_sec = max(3.6, min(9.8, (words / 3.25) + 0.35))
     wanted = max(min_frames, min(max_frames, round(est_sec * 24.0)))
     return nearest_valid_frames(wanted)
 
@@ -146,7 +146,7 @@ def build_video_prompt(
         f"{trigger_prefix}{ref_prefix}"
         f"Candid 2010s History Channel cable reality TV broadcast footage, subtle handheld ENG camera motion. "
         f"{shot.camera}. {gaze} {shot.action} "
-        f"{shot.speaker_display} {voice_clause}, saying: \"{dialogue_clean}\" "
+        f"{shot.speaker_display} {voice_clause}, immediately saying with zero preamble or mumbling: \"{dialogue_clean}\" "
         f"Smooth natural conversational speech pace with no word repetitions, no nervous giggles, and no static. "
         f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks, natural body gestures. "
         f"{ambient}"
