@@ -80,7 +80,6 @@ def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
         "blues_bumper": out_dir / "blues_bumper.wav",
-        "blues_turnaround": out_dir / "blues_turnaround.wav",
         "blues_short": out_dir / "blues_short.wav",
         "cash_register": out_dir / "cash_register.wav",
     }
@@ -109,18 +108,37 @@ def ensure_audio_fx(out_dir: Path) -> dict[str, Path]:
             _mix_into(buf, _kick_hit(), beat_t, 0.7)
         _write_stereo_wav(files["blues_bumper"], buf, target_peak=0.68)
 
-    if not files["blues_turnaround"].is_file():
-        # A descending double-stop guitar turnaround for installations using synthesized music.
-        buf = [0.0] * int(SAMPLE_RATE * 2.6)
-        for idx, (start, pitch, length) in enumerate([
+    # Two recorded bumpers are optional. Keep four distinct opening phrases on a fresh install too.
+    opening_phrases = {
+        "blues_turnaround": [
             (0.0, 196.0, 0.42), (0.0, 246.94, 0.42), (0.46, 164.81, 0.28),
             (0.77, 146.83, 0.44), (1.22, 123.47, 0.32),
             (1.56, 82.41, 0.96), (1.56, 123.47, 0.96),
-        ]):
+        ],
+        "bumper_rock": [
+            (0.0, 110.0, 0.36), (0.0, 164.81, 0.36), (0.42, 110.0, 0.15),
+            (0.62, 130.81, 0.27), (0.95, 146.83, 0.28), (1.30, 130.81, 0.18),
+            (1.56, 110.0, 0.95), (1.56, 164.81, 0.95),
+        ],
+        "blues_bumper_music3": [
+            (0.0, 293.66, 0.33), (0.36, 349.23, 0.23), (0.61, 392.0, 0.50),
+            (1.16, 349.23, 0.20), (1.40, 293.66, 0.16), (1.62, 220.0, 0.84),
+            (1.62, 146.83, 0.84),
+        ],
+    }
+    for key, notes in opening_phrases.items():
+        track = out_dir / f"{key}.wav"
+        if key != "blues_turnaround" and not track.is_file():
+            track = out_dir / f"{key}_synth.wav"
+        files[key] = track
+        if track.is_file():
+            continue
+        buf = [0.0] * int(SAMPLE_RATE * 2.6)
+        for idx, (start, pitch, length) in enumerate(notes):
             _mix_into(buf, _karplus_strong(pitch, length, seed=80 + idx), start, 0.70)
         for start in (0.0, 0.77, 1.56):
             _mix_into(buf, _kick_hit(), start, 0.65)
-        _write_stereo_wav(files["blues_turnaround"], buf, target_peak=0.68)
+        _write_stereo_wav(track, buf, target_peak=0.68)
 
     if not files["blues_short"].is_file():
         # Snappy 0.65s blues twang sting between cuts

@@ -35,7 +35,7 @@ class EndlessProducer:
         self.backend = create_backend(settings)
         self.spark_mode = SparkModeClient(settings.spark_mode_url)
         self.renderer = EpisodeRenderer(settings, bible, self.backend, spark_mode=self.spark_mode)
-        self.compositor = EpisodeCompositor(settings, bible)
+        self.compositor = EpisodeCompositor(settings, bible, store=store)
 
     def write_batch(
         self,

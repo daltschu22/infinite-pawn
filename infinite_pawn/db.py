@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import random
 import sqlite3
 from typing import Any
 
@@ -61,6 +62,11 @@ class Store:
                     rendered_at TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS episode_openings (
+                    episode_id TEXT PRIMARY KEY,
+                    cue TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS submissions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     item_name TEXT NOT NULL,
@@ -88,6 +94,23 @@ class Store:
             )
 
     # --- Episodes ---
+
+    def opening_cue(self, episode_id: str, cues: tuple[str, ...]) -> str:
+        """Reserve a random opening once per episode, including across producer restarts."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            assigned = conn.execute("SELECT cue FROM episode_openings WHERE episode_id = ?", (episode_id,)).fetchone()
+            if assigned:
+                return assigned["cue"]
+            previous = conn.execute("""
+                SELECT o.cue FROM episode_openings o LEFT JOIN episodes e USING (episode_id)
+                WHERE e.status IS NULL OR e.status != 'failed'
+                ORDER BY o.rowid DESC LIMIT 1
+            """).fetchone()
+            choices = [cue for cue in cues if previous is None or cue != previous["cue"]]
+            cue = random.choice(choices)
+            conn.execute("INSERT INTO episode_openings (episode_id, cue) VALUES (?, ?)", (episode_id, cue))
+            return cue
 
     def save_script(self, script: EpisodeScript, *, studio_batch_id: str | None = None) -> EpisodeRecord:
         now = _utc_now()

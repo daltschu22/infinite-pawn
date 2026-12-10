@@ -6,7 +6,6 @@ import json
 import logging
 import math
 from pathlib import Path
-import random
 import subprocess
 import textwrap
 from typing import Any
@@ -15,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .audio_fx import ensure_audio_fx
 from .config import Settings
+from .db import Store
 from .models import EpisodeScript, ShotSpec
 
 
@@ -437,22 +437,16 @@ def render_history_fact_card(
     return output_path
 
 
-def _opening_guitar(episode_id: str, fx: dict[str, Path]) -> Path:
-    directory = fx["blues_bumper"].parent
-    cues = [cue for cue in (directory / "bumper_rock.wav", directory / "blues_bumper_music3.wav")
-            if cue.is_file()]
-    cues.extend([fx["blues_bumper"], fx["blues_turnaround"]])
-    # The familiar riff opens about three quarters of deals. Re-renders keep their cue.
-    vary = random.Random(f"{episode_id}:opening-guitar").randrange(4) == 0
-    return cues[1] if vary else cues[0]
+OPENING_GUITARS = ("bumper_rock", "blues_bumper_music3", "blues_bumper", "blues_turnaround")
 
 
 class EpisodeCompositor:
     """Stitches rendered talking clips with chyrons, Pawn-Stars fact cards, Vegas bumpers, and blues stings."""
 
-    def __init__(self, settings: Settings, bible: dict[str, Any]):
+    def __init__(self, settings: Settings, bible: dict[str, Any], *, store: Store | None = None):
         self.settings = settings
         self.bible = bible
+        self.store = store or Store(settings.db_path)
 
     def compose_episode(
         self,
@@ -465,7 +459,7 @@ class EpisodeCompositor:
         fx = ensure_audio_fx(self.settings.audio_fx_dir)
         bumper_rock = self.settings.audio_fx_dir / "bumper_rock.wav"
         trivia_riff = self.settings.audio_fx_dir / "trivia_riff.wav"
-        bumper_audio = _opening_guitar(script.episode_id, fx)
+        bumper_audio = fx[self.store.opening_cue(script.episode_id, OPENING_GUITARS)]
         log.info("[%s] Opening guitar: %s", script.episode_id, bumper_audio.name)
         trivia_audio = (
             trivia_riff
