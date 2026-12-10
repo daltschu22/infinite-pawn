@@ -80,6 +80,11 @@ class Store:
                     second_cue TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS episode_guest_voices (
+                    episode_id TEXT NOT NULL, role TEXT NOT NULL, voice TEXT NOT NULL,
+                    PRIMARY KEY (episode_id, role), UNIQUE (episode_id, voice)
+                );
+
                 CREATE TABLE IF NOT EXISTS submissions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     item_name TEXT NOT NULL,
@@ -161,6 +166,31 @@ class Store:
                             DO UPDATE SET first_cue=excluded.first_cue, second_cue=excluded.second_cue""",
                          (episode_id, first, second))
             return (first, second) if first != second else (first,)
+
+    def guest_voices(self, episode_id: str, pools: dict[str, list[str]]) -> dict[str, str]:
+        """Keep each episode's cast on retries and rotate through the least recently heard voices."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            saved = dict(conn.execute("SELECT role, voice FROM episode_guest_voices WHERE episode_id=?",
+                                      (episode_id,)))
+            if set(saved) == set(pools) and all(saved[role] in pool for role, pool in pools.items()):
+                return saved
+            last_used = dict(conn.execute("SELECT voice, MAX(rowid) FROM episode_guest_voices GROUP BY voice"))
+            assigned = {}
+            # Cast the most constrained role first, including any fixed returning appraiser.
+            for role in sorted(pools, key=lambda role: len(pools[role])):
+                choices = [voice for voice in pools[role] if voice not in assigned.values()]
+                if not choices:
+                    raise ValueError(f"No distinct guest voice available for {role}")
+                if saved.get(role) in choices:
+                    assigned[role] = saved[role]
+                else:
+                    oldest = min(last_used.get(voice, 0) for voice in choices)
+                    assigned[role] = random.choice([v for v in choices if last_used.get(v, 0) == oldest])
+            conn.execute("DELETE FROM episode_guest_voices WHERE episode_id=?", (episode_id,))
+            conn.executemany("INSERT INTO episode_guest_voices (episode_id, role, voice) VALUES (?, ?, ?)",
+                             [(episode_id, role, voice) for role, voice in assigned.items()])
+            return assigned
 
     def save_script(self, script: EpisodeScript, *, studio_batch_id: str | None = None) -> EpisodeRecord:
         now = _utc_now()

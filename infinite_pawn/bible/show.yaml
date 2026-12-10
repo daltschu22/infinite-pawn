@@ -93,21 +93,25 @@ cast:
 
 returning_experts:
   Becca Rowe:
+    voice_ref: "121-127105-0007"
     specialty: "Rare books, printing history and identifying editions"
     credential: "RARE BOOK DEALER"
     appearance: "Dark-haired woman with a shoulder-length bob, navy blouse and a composed expression."
     voice: "Warm, conversational female alto, precise diction."
   Mack Hall:
+    voice_ref: "1188-133604-0010"
     specialty: "Nevada public history, early aviation and regional museum artifacts"
     credential: "COUNTY MUSEUM HISTORIAN"
     appearance: "Older man with a full gray beard, broad-brimmed tan hat and a red work shirt."
     voice: "Unhurried male baritone with a dry, understated delivery."
   Stan Gray:
+    voice_ref: "5105-28240-0011"
     specialty: "Authenticating autographs and signatures on memorabilia"
     credential: "AUTOGRAPH AUTHENTICATOR"
     appearance: "Middle-aged man with close-cropped brown hair, square glasses and a charcoal polo."
     voice: "Even male tenor with a quick, conversational delivery."
   Lou Vega:
+    voice_ref: "7729-102255-0039"
     specialty: "Vintage guitars, basses and amplifiers"
     credential: "VINTAGE GUITAR DEALER"
     appearance: "Lean middle-aged man with salt-and-pepper curls and a faded denim shirt."

@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ from .backends.comfyui import ComfyUIBackend
 from .backends.spark_studio import SparkStudioBackend
 from .compositor import probe_duration
 from .config import Settings, nearest_valid_frames
+from .db import Store
+from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
 from .spark_mode import SparkModeClient
 
@@ -76,40 +79,51 @@ def frames_for_audio_duration(audio_s: float, *, min_frames: int = 90, max_frame
     return min(max_frames, frames)
 
 
-def _pick_guest_voice(
-    voices_dir: Path,
-    episode_id: str,
-    role: str,
-    visual_prompt: str,
-    voice_desc: str,
-    display_name: str,
-) -> tuple[Path | None, str]:
-    """Select a clean gender-matched guest reference WAV from data/bible/voices/guests/ when available."""
-    guests_dir = voices_dir / "guests"
-    if not guests_dir.is_dir():
-        return None, ""
-    blob = f" {display_name} {visual_prompt} {voice_desc} ".lower()
-    female_markers = (
-        " woman", " female", " lady", " girl", " she ", " her ", " hers ", " alto", " soprano",
-        " mezzo", " latina", " mother", " mom", " grandma", " sister", " aunt", " actress",
-        " carmen", " maria", " linda", " sarah", " susan", " brenda", " diane", " elena", " jessica",
-    )
-    male_markers = (
-        " man", " male", " guy", " dude", " he ", " him ", " his ", " baritone", " bass", " tenor",
-        " beard", " mustache", " goatee", " father", " dad", " grandpa", " brother", " uncle",
-    )
-    f_score = sum(1 for m in female_markers if m in blob)
-    m_score = sum(1 for m in male_markers if m in blob)
-    prefix = "female" if f_score > m_score else "male"
-    cands = sorted(guests_dir.glob(f"{prefix}_*.wav"))
-    if not cands:
-        cands = sorted(guests_dir.glob("*.wav"))
-    if not cands:
-        return None, ""
-    chosen = cands[_stable_seed(f"{episode_id}:guest_voice:{role}") % len(cands)]
-    txt_path = chosen.with_suffix(".txt")
-    txt = txt_path.read_text(encoding="utf-8").strip() if txt_path.is_file() else ""
-    return chosen, txt
+def _guest_group(appearance: str, voice: str) -> str | None:
+    # Match whole words so "female" never also matches "male".
+    for description in (voice, appearance):
+        for group, words in (("female", r"female|woman|lady|she|herself|alto|soprano"),
+                             ("male", r"male|man|guy|he|himself|baritone|tenor")):
+            if re.search(rf"\b(?:{words})\b", description, re.IGNORECASE):
+                return group
+    return None
+
+
+def cast_guest_voices(script: EpisodeScript, bible: dict, store: Store) -> dict[str, tuple[Path, str]]:
+    bank = Path(__file__).with_name("bible") / "guest_voices"
+    catalog = json.loads((bank / "voices.json").read_text(encoding="utf-8"))
+    experts = bible.get("returning_experts", {})
+    regulars = {name: expert["voice_ref"] for name, expert in experts.items() if expert.get("voice_ref")}
+    if len(set(regulars.values())) != len(regulars) or not set(regulars.values()) <= catalog.keys():
+        raise ValueError("Returning appraisers must have distinct voice_ref entries from the guest catalog")
+    for name in sorted(experts.keys() - regulars.keys()):
+        expert = experts[name]
+        group = _guest_group(expert.get("appearance", ""), expert.get("voice", ""))
+        choices = [key for key, ref in catalog.items()
+                   if key not in regulars.values() and (group is None or ref["group"] == group)]
+        if not choices:
+            raise ValueError(f"No matching voice available for returning appraiser {name}")
+        regulars[name] = max(choices, key=lambda key: _stable_seed(f"regular:{name}:{key}"))
+    roles = {shot.speaker for shot in script.shots}
+    pools = {}
+    for role, appearance, voice in (("expert", script.expert_visual_prompt, script.expert_voice),
+                                    ("customer", script.customer_visual_prompt, script.customer_voice)):
+        if role not in roles:
+            continue
+        if role == "expert" and script.expert_name in regulars:
+            pools[role] = [regulars[script.expert_name]]
+        else:
+            group = _guest_group(appearance, voice)
+            pools[role] = [key for key, ref in catalog.items() if key not in regulars.values()
+                           and (group is None or ref["group"] == group)]
+    refs = {}
+    for role, key in store.guest_voices(script.episode_id, pools).items():
+        path = bank / f"{key}.flac"
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing guest voice reference for {role}: {path}")
+        refs[role] = (path, catalog[key]["transcript"])
+        log.info("[%s] Cast %s voice %s", script.episode_id, role, key)
+    return refs
 
 
 def _stable_seed(key: str) -> int:
@@ -197,12 +211,14 @@ class EpisodeRenderer:
         bible: dict[str, Any],
         backend: MediaBackend,
         *,
+        store: Store | None = None,
         comfy_backend: ComfyUIBackend | None = None,
         spark_mode: SparkModeClient | None = None,
     ):
         self.settings = settings
         self.bible = bible
         self.backend = backend
+        self.store = store
         self.comfy_backend = comfy_backend
         self.spark_mode = spark_mode
 
@@ -290,56 +306,46 @@ class EpisodeRenderer:
         # For audio-driven lip-sync engines (InfiniteTalk / LTX-2.5), Drama 3 synthesizes exact spoken takes.
         shot_voice_wavs: dict[int, Path] = {}
         shot_frame_counts: dict[int, int] = {s.index: s.frames for s in script.shots}
+        use_drama = (use_comfy_video and self.settings.voice_engine == "drama3"
+                     and isinstance(self.backend, SparkStudioBackend))
+        guest_refs = {}
+        if use_ref2va or use_drama:
+            guest_refs = cast_guest_voices(script, self.bible, self.store or Store(self.settings.db_path))
+        voice_refs = dict(guest_refs)
+        for role in {shot.speaker for shot in script.shots} - guest_refs.keys():
+            path = voices_dir / f"{role}.wav"
+            if not path.is_file():
+                path = voices_dir / f"{cast_aliases.get(role, role)}.wav"
+            if path.is_file():
+                transcript = path.with_suffix(".txt")
+                voice_refs[role] = (path, transcript.read_text().strip() if transcript.is_file() else "")
+
         if use_ref2va:
             for shot in script.shots:
                 shot_frame_counts[shot.index] = frames_for_dialogue_ref2va(shot.dialogue)
-                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
-                ref_wav = voices_dir / f"{shot.speaker}.wav"
-                if not ref_wav.is_file():
-                    ref_wav = voices_dir / f"{voice_alias}.wav"
-                if not ref_wav.is_file() and shot.speaker in ("customer", "expert"):
-                    vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
-                    vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
-                    dname = script.customer_name if shot.speaker == "customer" else script.expert_name
-                    identity = expert_identity if shot.speaker == "expert" else script.episode_id
-                    g_wav, _ = _pick_guest_voice(voices_dir, identity, shot.speaker, vis, vdesc, dname)
-                    if g_wav is not None:
-                        ref_wav = g_wav
-                if ref_wav.is_file():
-                    shot_voice_wavs[shot.index] = ref_wav
-        elif use_comfy_video and self.settings.voice_engine == "drama3" and isinstance(self.backend, SparkStudioBackend):
+                if shot.speaker in voice_refs:
+                    shot_voice_wavs[shot.index] = voice_refs[shot.speaker][0]
+        elif use_drama:
             drama_takes: list[dict[str, Any]] = []
             take_shot_indices: list[int] = []
             for shot in script.shots:
-                wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}.wav"
+                guest = guest_refs.get(shot.speaker)
+                suffix = f"_{guest[0].stem}" if guest else ""
+                wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}{suffix}.wav"
                 if skip_existing and wav_out.is_file() and wav_out.stat().st_size > 8_000:
                     shot_voice_wavs[shot.index] = wav_out
                     existing_dur = probe_duration(wav_out)
                     if existing_dur > 0.5:
                         shot_frame_counts[shot.index] = frames_for_audio_duration(existing_dur)
                     continue
-                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
-                ref_wav = voices_dir / f"{shot.speaker}.wav"
-                ref_txt_path = voices_dir / f"{shot.speaker}.txt"
-                if not ref_wav.is_file():
-                    ref_wav = voices_dir / f"{voice_alias}.wav"
-                    ref_txt_path = voices_dir / f"{voice_alias}.txt"
-                ref_text = ref_txt_path.read_text(encoding="utf-8").strip() if ref_txt_path.is_file() else ""
-                if not ref_wav.is_file() and shot.speaker in ("customer", "expert"):
-                    vis = script.customer_visual_prompt if shot.speaker == "customer" else script.expert_visual_prompt
-                    vdesc = script.customer_voice if shot.speaker == "customer" else script.expert_voice
-                    dname = script.customer_name if shot.speaker == "customer" else script.expert_name
-                    identity = expert_identity if shot.speaker == "expert" else script.episode_id
-                    g_wav, g_txt = _pick_guest_voice(voices_dir, identity, shot.speaker, vis, vdesc, dname)
-                    if g_wav is not None:
-                        ref_wav, ref_text = g_wav, g_txt
+                ref_wav, ref_text = voice_refs.get(shot.speaker, (None, ""))
                 drama_takes.append(
                     {
                         "text": shot.dialogue,
                         "output_path": wav_out,
                         "seed": _stable_seed(f"{script.episode_id}:voice:{shot.index}"),
                         "speaker_key": shot.speaker,
-                        "ref_audio": ref_wav if ref_wav.is_file() else None,
+                        "ref_audio": ref_wav,
                         "ref_text": ref_text,
                     }
                 )
@@ -583,24 +589,24 @@ class EpisodeRenderer:
             video_backend = self.comfy_backend or ComfyUIBackend(self.settings)
 
         clip_paths: list[Path] = []
+        cast_record = clips_dir / "guest-voices.json"
+        recorded = json.loads(cast_record.read_text()) if cast_record.is_file() else {}
         rendered_ref2va_in_batch = False
         for shot, kf_path in zip(script.shots, keyframes):
             clip_path = clips_dir / f"shot_{shot.index:02d}_{shot.beat}.mp4"
             clip_paths.append(clip_path)
             frames = shot_frame_counts.get(shot.index, shot.frames)
-            if skip_existing and clip_path.is_file():
+            guest = guest_refs.get(shot.speaker)
+            voice_id = guest[0].stem if guest else None
+            if skip_existing and clip_path.is_file() and (not guest or recorded.get(clip_path.name) == voice_id):
                 if reusable_clip(clip_path, w, h, frames, self.settings.video_mode):
                     continue
                 log.warning("[%s] Replacing incomplete or mismatched saved clip %s", script.episode_id, clip_path.name)
 
             # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> / driving audio
             spoken_wav = shot_voice_wavs.get(shot.index)
-            if not spoken_wav:
-                voice_alias = cast_aliases.get(shot.speaker, shot.speaker)
-                cand = voices_dir / f"{shot.speaker}.wav"
-                if not cand.is_file():
-                    cand = voices_dir / f"{voice_alias}.wav"
-                spoken_wav = cand if cand.is_file() else None
+            if not spoken_wav and shot.speaker in voice_refs:
+                spoken_wav = voice_refs[shot.speaker][0]
             has_voice = uses_external_voice and spoken_wav is not None and spoken_wav.is_file()
 
             ref_imgs: list[Path] | None = None
@@ -651,6 +657,9 @@ class EpisodeRenderer:
             if isinstance(video_backend, SparkStudioBackend) and use_ref2va:
                 gen_kwargs["keep_server_warm"] = rendered_ref2va_in_batch
             video_backend.generate_video(vprompt, clip_path, **gen_kwargs)
+            if guest:
+                recorded[clip_path.name] = voice_id
+                write_metadata(cast_record, recorded)
             if use_ref2va:
                 rendered_ref2va_in_batch = True
 

@@ -20,6 +20,7 @@ output/
 *.mov
 *.wav
 *.flac
+!infinite_pawn/bible/guest_voices/*.flac
 *.m3u8
 *.ts
 *.db

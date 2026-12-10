@@ -91,6 +91,8 @@ infinite-pawn gen-music --missing-only
 infinite-pawn test-shot --speaker chumbo --line "Wait a second, this Apollo slide rule went to the moon? Best I can do is twenty bucks."
 ```
 
+Customer and appraiser voice references ship with the producer. It rotates one-off guests through the least recently used matching speakers, saves each episode’s assignments, and reserves four voices for returning appraisers. The clips directory records which guest voiced each rendered shot. [Voice sources and credits](infinite_pawn/bible/guest_voices/CREDITS.md)
+
 The producer shuffles the walk-in beds, then crossfades to a different groove near the middle of the deal. It saves both choices so a retry uses the same music. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
 ### 4. Train a Custom MiniMax H3 Joint Video+Audio (`t2va`) LoRA (Optional, Recommended)
