@@ -185,6 +185,7 @@
     .audience-card { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 36px; }
     .audience-card dl { margin: 0; }
     .audience-card dd { font-size: 19px; }
+    .audience-card a { color: var(--accent); font-size: 13px; }
     .log-box {
       font-family: "JetBrains Mono", monospace;
       font-size: 11.5px;
@@ -435,13 +436,14 @@
     </section>
 
     <section class="card audience-card" aria-labelledby="audience-title">
-      <div><h2 id="audience-title" class="section-title">Public station visitors</h2>
-        <div id="audience-status" class="kpi-sub">Waiting for station totals…</div></div>
+      <div><h2 id="audience-title" class="section-title">Station visitor activity</h2>
+        <div id="audience-status" class="kpi-sub">Reading station log…</div></div>
       <dl class="episode-clock">
-        <div><dt>Playing · last 90 seconds</dt><dd id="audience-watching">—</dd></div>
-        <div><dt>Visitors · last 24 hours</dt><dd id="audience-day">—</dd></div>
-        <div><dt>Visitors · last 7 days</dt><dd id="audience-week">—</dd></div>
+        <div><dt>Player page loads</dt><dd id="traffic-pages">—</dd></div>
+        <div><dt>Playlist requests</dt><dd id="traffic-playlists">—</dd></div>
+        <div><dt>Last playlist request</dt><dd id="traffic-last">—</dd></div>
       </dl>
+      <a href="https://dash.cloudflare.com/?to=/:account/besticandois.com/analytics/traffic" target="_blank" rel="noopener noreferrer">Unique visitors in Cloudflare ↗</a>
     </section>
 
     <section class="card">
@@ -574,18 +576,25 @@
       return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
     }
 
-    function renderAudience(data) {
-      const fresh = data && Date.now() - data.as_of * 1000 < 180000;
-      for (const key of ["watching", "day", "week"]) {
-        document.getElementById("audience-" + key).textContent =
-          fresh ? data[key].toLocaleString() : "—";
-      }
+    async function refreshTraffic() {
       const status = document.getElementById("audience-status");
-      if (!data) status.textContent = "Waiting for station totals…";
-      else if (!fresh) status.textContent = "Last update " + timestamp(data.as_of * 1000);
-      else status.textContent = "Estimated browsers · updated " +
-        new Date(data.as_of * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
-      status.title = data ? "Collection began " + timestamp(data.started * 1000) : "";
+      const pages = document.getElementById("traffic-pages");
+      const playlists = document.getElementById("traffic-playlists");
+      const last = document.getElementById("traffic-last");
+      const clock = (date) => date.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+      try {
+        const response = await fetch("/api/studio/traffic", {cache: "no-store"});
+        if (!response.ok) throw new Error("Station log unavailable");
+        const data = await response.json();
+        pages.textContent = data.page_loads.toLocaleString();
+        playlists.textContent = data.playlist_requests.toLocaleString();
+        last.textContent = data.last_playlist ? clock(new Date(data.last_playlist * 1000)) : "None in window";
+        status.textContent = "Origin requests · " + clock(new Date(data.since * 1000)) +
+          " – " + clock(new Date(data.as_of * 1000));
+      } catch {
+        status.textContent = "Station log unavailable";
+        pages.textContent = playlists.textContent = last.textContent = "—";
+      }
     }
 
     async function refreshOverview() {
@@ -624,7 +633,6 @@
               <div class="err-text">${esc(b.error)}</div>` : ""}
             </div>`).join("");
         }
-        renderAudience(d.audience);
         const c = d.counts;
         document.getElementById("kpi-counts").textContent = `${c.in_production} in production`;
         document.getElementById("kpi-counts-sub").textContent =
@@ -733,7 +741,6 @@
           `).join("");
         }
       } catch {
-        renderAudience(null);
         renderClock = null;
         document.getElementById("episode-clock").hidden = true;
         document.getElementById("updated-at").textContent = "Status unavailable · retrying";
@@ -942,6 +949,8 @@
 
     refreshOverview();
     refreshEpisodes();
+    refreshTraffic();
+    setInterval(refreshTraffic, 60000);
     setInterval(refreshOverview, 5000);
     setInterval(tickRenderClock, 1000);
     setInterval(refreshEpisodes, 15000);

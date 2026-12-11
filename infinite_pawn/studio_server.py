@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import shutil
 from statistics import median
+import subprocess
+from threading import Lock
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,13 +25,13 @@ from pydantic import BaseModel, Field
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-from .audience import studio_totals
 from .config import Settings, load_show_bible
 from .db import Store
 from .render_timing import clip_save_times, render_started_at, shot_pace
 from .renderer import frames_for_dialogue_ref2va
 from .spark_mode import SparkModeClient
 from .studio_jobs import StudioQueue, producer_processes
+from .studio_traffic import station_traffic
 
 
 log = logging.getLogger(__name__)
@@ -275,6 +277,27 @@ def create_studio_app(
     live_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
     storage_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
 
+    traffic_lock = Lock()
+    traffic_checked = float("-inf")
+    traffic = None
+
+    @app.get("/api/studio/traffic")
+    def api_studio_traffic() -> dict:
+        nonlocal traffic_checked, traffic
+        if not cfg.coolify_ssh or not cfg.coolify_app_uuid:
+            raise HTTPException(status_code=503, detail="Station logs unavailable")
+        with traffic_lock:
+            if time.monotonic() - traffic_checked >= 60:
+                try:
+                    traffic = station_traffic(cfg)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    traffic = None
+                    log.warning("Could not read station traffic from the host")
+                traffic_checked = time.monotonic()
+            if traffic is None:
+                raise HTTPException(status_code=503, detail="Station logs unavailable")
+            return traffic
+
     @app.middleware("http")
     async def studio_access(request: Request, call_next):
         if request.method not in ("GET", "HEAD"):
@@ -465,7 +488,6 @@ def create_studio_app(
                 "avg_recent_min": round(avg_sec / 60.0, 1) if avg_sec else None,
                 "est_queue_hours": round(queue_sec / 3600.0, 1) if queued_total else 0.0,
             },
-            "audience": studio_totals(cfg.data_dir),
             "broadcast_live": _get_public_broadcast() if public_url else None,
             "ready_runtime_sec": store.ready_runtime_sec(),
             "storage": _get_storage_stats(),
