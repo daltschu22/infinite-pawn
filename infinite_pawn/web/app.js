@@ -239,43 +239,12 @@ player.addEventListener("error", () => {
   }
 });
 
-function measureAudience() {
-  if (navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
-  // A small random slot deduplicates tabs without sending a unique device identifier.
-  const newSlot = () => (crypto.getRandomValues(new Uint32Array(1))[0] % 0x100000).toString(16).padStart(5, "0");
-  let slot = newSlot();
-  function report(state) {
-    const now = Date.now();
-    try {
-      const saved = JSON.parse(localStorage.getItem("pawn-audience"));
-      if (/^[0-9a-f]{5}$/.test(saved?.slot) && saved.expires > now) slot = saved.slot;
-      localStorage.setItem("pawn-audience", JSON.stringify({slot, expires: now + 7 * 86400000}));
-    } catch { /* With storage disabled, count this tab for its lifetime. */ }
-    fetch("/api/player/presence", {
-      headers: {"X-Pawn-Presence": slot + "/" + state}, cache: "no-store", credentials: "omit",
-    }).catch(() => {});
-  }
-  report("open");
-  let lastReport = -Infinity;
-  let lastPosition = player.currentTime;
-  player.addEventListener("timeupdate", () => {
-    const advanced = player.currentTime > lastPosition;
-    lastPosition = player.currentTime;
-    const now = performance.now();
-    if (advanced && !player.paused && !player.seeking && !player.ended && now - lastReport >= 30000) {
-      lastReport = now;
-      report("playing");
-    }
-  });
-}
-
 function boot() {
   showControls();
   syncAudioUI();
   attachLiveStream("/live/stream.m3u8");
   refreshLive();
   setInterval(refreshLive, 6000);
-  measureAudience();
 }
 
 if (document.readyState === "loading") {
