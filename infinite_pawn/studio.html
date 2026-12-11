@@ -525,7 +525,6 @@
     let renderClock = null;
     let overviewPending = false;
     const pageSize = 30;
-    const watchShuffleSeed = crypto.getRandomValues(new Uint32Array(1))[0];
 
     const localDate = new Intl.DateTimeFormat(undefined, {
       year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
@@ -727,7 +726,6 @@
         status: currentTab, offset: catalogPage * pageSize, limit: pageSize,
         search: document.getElementById("ep-search").value.trim(),
       });
-      if (currentTab === "ready") params.set("shuffle_seed", watchShuffleSeed);
       try {
         const res = await fetch("/api/studio/episodes?" + params, { cache: "no-store" });
         if (!res.ok) throw new Error("Catalog unavailable");

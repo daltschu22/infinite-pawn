@@ -480,13 +480,10 @@ def create_studio_app(
 
     @app.get("/api/studio/episodes")
     def api_studio_episodes(status: str | None = None, limit: int = 200, offset: int = 0,
-                            search: str = "", shuffle_seed: int | None = None) -> dict[str, Any]:
+                            search: str = "") -> dict[str, Any]:
         limit = min(500, max(1, limit))
         offset = max(0, offset)
-        if status == "ready" and shuffle_seed is not None:
-            eps = store.list_mixed_ready_episodes(shuffle_seed, limit + 1, offset, search)
-        else:
-            eps = store.list_episodes(status=status or None, limit=limit + 1, offset=offset, search=search)
+        eps = store.list_episodes(status=status or None, limit=limit + 1, offset=offset, search=search)
         out = []
         failed = jobs.failed_members() if jobs and any(e.status == "failed" for e in eps[:limit]) else {}
         publications = store.publication_status() if any(e.status == "ready" for e in eps[:limit]) else {}
