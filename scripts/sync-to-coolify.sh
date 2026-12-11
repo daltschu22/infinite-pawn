@@ -21,11 +21,16 @@
 set -euo pipefail
 
 PRUNE=0
-if [ "${1:-}" = "--prune" ]; then
+ONLY_ID=""
+if [ "$#" -eq 2 ] && [ "$1" = "--episode" ]; then
+  [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || exit 2
+  ONLY_ID="$2"
+  shift 2
+elif [ "${1:-}" = "--prune" ]; then
   PRUNE=1
   shift
 elif [ "$#" -gt 0 ]; then
-  echo "Usage: $0 [--prune [episode_id ...]]" >&2
+  echo "Usage: $0 [--episode episode_id | --prune [episode_id ...]]" >&2
   exit 2
 fi
 
@@ -71,8 +76,8 @@ NEEDED_TSV="$(mktemp)"
 trap 'rm -f "$TMP_JSON" "$PULLED_JSON" "$NEEDED_TSV"' EXIT
 
 # 1. Export ready local episodes + local scripted submissions list
-python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
-import json, re, sqlite3, sys
+ONLY_ID="$ONLY_ID" python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
+import json, os, re, sqlite3, sys
 from pathlib import Path
 
 db_path, data_dir, out_json, prune_flag = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1"
@@ -80,7 +85,9 @@ conn = sqlite3.connect(str(db_path), timeout=30)
 conn.row_factory = sqlite3.Row
 
 ready_eps = []
-for row in conn.execute("SELECT * FROM episodes WHERE status = 'ready' ORDER BY created_at ASC"):
+target = os.environ["ONLY_ID"]
+query = "SELECT * FROM episodes WHERE status = 'ready' AND (? = '' OR episode_id = ?) ORDER BY created_at ASC"
+for row in conn.execute(query, (target, target)):
     ep_id = row["episode_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+", ep_id):
         raise SystemExit("Invalid episode ID in catalog")
@@ -102,7 +109,9 @@ for row in conn.execute("SELECT * FROM episodes WHERE status = 'ready' ORDER BY 
     d["_local_thumb_size"] = thumb.stat().st_size if thumb.is_file() else 0
     ready_eps.append(d)
 
-handled_subs = [
+if target and not ready_eps:
+    raise SystemExit("Requested episode is no longer ready")
+handled_subs = [] if target else [
     dict(row)
     for row in conn.execute(
         "SELECT item_name, asking_price, submitted_by, created_at, status, episode_id "
@@ -110,18 +119,19 @@ handled_subs = [
     )
 ]
 
-out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag, "withdraw": sys.argv[5:], "local_ids": [r[0] for r in conn.execute("SELECT episode_id FROM episodes")]}), encoding="utf-8")
+out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag, "withdraw": sys.argv[5:], "local_ids": [] if target else [r[0] for r in conn.execute("SELECT episode_id FROM episodes")]}), encoding="utf-8")
 print(f"Found {len(ready_eps)} ready local episode(s).")
 __EXPORT__
 
 # 2. Query published revisions and sizes to skip unchanged media, including on re-renders.
-REMOTE_SIZES="$(ssh -o BatchMode=yes "$COOLIFY_SSH" "$DOCKER_CMD exec -i '$CID' python3 -" <<'__SIZES__'
-import json, sqlite3
+REMOTE_SIZES="$(ssh -o BatchMode=yes "$COOLIFY_SSH" "$DOCKER_CMD exec -i '$CID' python3 - '$ONLY_ID'" <<'__SIZES__'
+import json, sqlite3, sys
 from pathlib import Path
+target = sys.argv[1]
 root = Path("/data/episodes")
 sizes = {}
 if root.is_dir():
-    for ep_dir in root.iterdir():
+    for ep_dir in ([root / target] if target else root.iterdir()):
         if not ep_dir.is_dir():
             continue
         for fname in ("episode.mp4", "thumbnail.jpg"):
@@ -129,7 +139,7 @@ if root.is_dir():
             if p.is_file():
                 sizes[f"{ep_dir.name}/{fname}"] = p.stat().st_size
 with sqlite3.connect("/data/infinite_pawn.db") as conn:
-    revisions = dict(conn.execute("SELECT episode_id, rendered_at FROM episodes WHERE status = 'ready'"))
+    revisions = dict(conn.execute("SELECT episode_id, rendered_at FROM episodes WHERE status = 'ready' AND (? = '' OR episode_id = ?)", (target, target)))
 print(json.dumps({"sizes": sizes, "revisions": revisions}))
 __SIZES__
 )"

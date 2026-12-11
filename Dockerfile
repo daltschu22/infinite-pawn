@@ -21,7 +21,7 @@ ENV PAWN_DATA_DIR=/data \
 VOLUME ["/data"]
 EXPOSE 8095
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/api/health', timeout=3)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/api/health/broadcast', timeout=3)"
 
 CMD ["infinite-pawn", "serve"]

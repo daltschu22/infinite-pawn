@@ -13,7 +13,7 @@ import re
 import shutil
 from statistics import median
 import subprocess
-from threading import Lock
+from threading import Lock, Thread
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -275,7 +275,8 @@ def create_studio_app(
 
     # Lightweight caches so 5s UI polls never hammer Spark, disk, or public site
     live_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
-    storage_cache: dict[str, Any] = {"ts": 0.0, "data": {}}
+    storage_cache: dict[str, Any] = {"ts": 0.0, "data": {"checking": True}}
+    storage_lock = Lock()
 
     traffic_lock = Lock()
     traffic_checked = float("-inf")
@@ -339,9 +340,22 @@ def create_studio_app(
         return info
 
     def _get_storage_stats() -> dict[str, Any]:
-        now = time.time()
-        if now - storage_cache["ts"] < 120.0 and storage_cache["data"]:
-            return storage_cache["data"]
+        # Never block a status poll on a recursive NAS directory walk.
+        def refresh() -> None:
+            try:
+                storage_cache["data"] = _measure_storage()
+            except OSError:
+                log.exception("Measuring episode storage failed")
+                storage_cache["data"] = {"unavailable": True, "library_dir": str(cfg.library_dir or "")}
+            finally:
+                storage_cache["ts"] = time.time()
+                storage_lock.release()
+
+        if time.time() - storage_cache["ts"] >= 120 and storage_lock.acquire(blocking=False):
+            Thread(target=refresh, name="studio-storage", daemon=True).start()
+        return storage_cache["data"]
+
+    def _measure_storage() -> dict[str, Any]:
         storage_root = cfg.library_dir or cfg.data_dir
         if cfg.library_dir and not cfg.library_dir.is_dir():
             return {"library_dir": str(cfg.library_dir), "unavailable": True}
@@ -362,8 +376,6 @@ def create_studio_app(
             "disk_free_bytes": du.free,
             "data_dir": str(cfg.data_dir),
         }
-        storage_cache["ts"] = now
-        storage_cache["data"] = data
         return data
 
     @app.get("/", response_class=HTMLResponse)

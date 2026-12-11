@@ -1,7 +1,7 @@
 """Backend-managed 24/7 live HLS broadcast engine (RFC 8216 sliding-window stream).
 
 Every ready episode is pre-segmented once into uniform 4-second H.264/AAC MPEG-TS
-segments with forced 2-second IDR keyframes so transitions across episodes are
+segments at existing aligned keyframes so transitions across episodes are
 seamless and steady-state streaming uses near-zero CPU. Viewers tune into a single
 continuous `/live/stream.m3u8` feed controlled exclusively by the backend; individual
 episode files are never exposed to browsers.
@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from .config import Settings
+from .media_checks import FPS, can_copy_video, streams
 from .db import Store
 from .models import EpisodeRecord
 from .rotation import mixed_episode_ids
@@ -69,7 +70,7 @@ def get_cached_hls_segments(mp4_path: Path, hls_dir: Path) -> list[tuple[Path, f
                 segs = [(hls_dir / item["file"], float(item["duration"])) for item in meta.get("segments", [])]
                 if segs and all(math.isfinite(d) and d > 0 and p.stat().st_size >= 188 for p, d in segs):
                     return segs
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
     return None
 
@@ -86,13 +87,12 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
     tmp_dir = Path(tempfile.mkdtemp(dir=hls_dir, prefix=".encoding-"))
     index_m3u8 = tmp_dir / "index.m3u8"
     try:
-        probe = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-             "stream=codec_name,profile,channels,sample_rate", "-of", "json", str(mp4_path)],
-            capture_output=True, text=True, check=True,
-        )
-        tracks = json.loads(probe.stdout).get("streams", [])
-        track = tracks[0] if tracks else {}
+        video, track = streams(mp4_path)
+        copy_video = can_copy_video(mp4_path, video, segment_sec)
+        video_args = ["-c:v", "copy"] if copy_video else [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-r", str(FPS), "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+        ]
         compatible = (track.get("codec_name") == "aac" and track.get("profile") == "LC"
                       and track.get("channels") == 2 and track.get("sample_rate") == "44100")
         audio_args = ["-c:a", "copy"] if compatible else ["-c:a", "aac", "-b:a", "256k", "-ar", "44100", "-ac", "2"]
@@ -104,22 +104,8 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
                 "-y",
                 "-i",
                 str(mp4_path),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
-                "-r",
-                "24",
-                "-g",
-                "48",
-                "-keyint_min",
-                "48",
-                "-sc_threshold",
-                "0",
+                "-map", "0:v:0", "-map", "0:a:0",
+                *video_args,
                 *audio_args,
                 "-f",
                 "hls",
@@ -135,7 +121,7 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
                 str(tmp_dir / "seg_%04d.ts"),
                 str(index_m3u8),
             ],
-            check=True,
+            check=True, timeout=600,
         )
         lines = index_m3u8.read_text(encoding="utf-8").splitlines()
         parsed: list[dict[str, Any]] = []
@@ -148,11 +134,14 @@ def ensure_hls_segments(mp4_path: Path, hls_dir: Path, *, segment_sec: int = 4) 
             elif pending_dur is not None and ln and not ln.startswith("#"):
                 parsed.append({"file": ln, "duration": round(pending_dur, 6)})
                 pending_dur = None
-        if not parsed:
-            raise RuntimeError(f"FFmpeg produced zero HLS segments for {mp4_path}")
+        if (not parsed or any(not 0 < item["duration"] <= segment_sec + 0.1
+                              or (tmp_dir / item["file"]).stat().st_size < 188 for item in parsed)
+                or abs(sum(item["duration"] for item in parsed) - float(video["duration"])) > 0.25):
+            raise RuntimeError(f"Incomplete HLS output for {mp4_path}")
 
         (tmp_dir / "manifest.json").write_text(
-            json.dumps({"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "segments": parsed}, indent=2),
+            json.dumps({"mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
+                        "video": "copy" if copy_video else "encode", "segments": parsed}, indent=2),
             encoding="utf-8",
         )
         if mp4_path.stat().st_mtime_ns != stat.st_mtime_ns:
@@ -207,6 +196,8 @@ class LiveBroadcastChannel:
         self._has_emitted_any: bool = False
         self._segmenting: set[str] = set()
         self._seg_lock = threading.Lock()
+        self._retry_segment: dict[str, float] = {}
+        self._verified: dict[Path, tuple[int, int, float]] = {}
         self._stop_event = threading.Event()
         self._ticker_thread: threading.Thread | None = None
 
@@ -252,10 +243,19 @@ class LiveBroadcastChannel:
 
     def _schedule_presegment(self, ep: EpisodeRecord, mp4: Path) -> None:
         hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
+        try:
+            stat = mp4.stat()
+        except OSError:
+            return
+        revision = (stat.st_mtime_ns, stat.st_size)
+        checked = self._verified.get(mp4)
+        if checked and checked[:2] == revision and time.monotonic() < checked[2]:
+            return
         if get_cached_hls_segments(mp4, hls_dir) is not None:
+            self._verified[mp4] = (*revision, time.monotonic() + 120)
             return
         with self._seg_lock:
-            if self._segmenting:
+            if self._segmenting or self._retry_segment.get(ep.episode_id, 0) > time.monotonic():
                 return
             self._segmenting.add(ep.episode_id)
 
@@ -263,12 +263,49 @@ class LiveBroadcastChannel:
             try:
                 ensure_hls_segments(mp4, hls_dir)
             except Exception:
+                with self._seg_lock:
+                    self._retry_segment[ep.episode_id] = time.monotonic() + 120
                 log.exception("Background HLS pre-segmentation failed for %s", ep.episode_id)
             finally:
                 with self._seg_lock:
                     self._segmenting.discard(ep.episode_id)
 
         threading.Thread(target=_worker, name=f"hls-seg-{ep.episode_id}", daemon=True).start()
+
+    def _expire_segments(self) -> None:
+        """Discard only replaceable local HLS generations after a full day's grace."""
+        cutoff = time.time() - 86400
+        for episode, mp4 in self._playable_episodes():
+            root = self.settings.episodes_dir / episode.episode_id / "hls"
+            try:
+                # Never clean a linked archive or touch an episode's original files.
+                if root.is_symlink() or root.parent.is_symlink() or not root.is_dir():
+                    continue
+                stat = mp4.stat()
+                current = root / f"{stat.st_mtime_ns}-{stat.st_size}"
+                if (not current.is_dir() or (current / "manifest.json").stat().st_mtime > cutoff
+                        or not get_cached_hls_segments(mp4, root)):
+                    continue
+                with self._lock:
+                    active = {segment.path.parent for segment in self._timeline}
+                for old in root.iterdir():
+                    if (old == current or old in active or old.is_symlink() or not old.is_dir()
+                            or not re.fullmatch(r"\d+-\d+", old.name) or old.stat().st_mtime > cutoff):
+                        continue
+                    manifest = old / "manifest.json"
+                    info = json.loads(manifest.read_text())
+                    if old.name != f"{info['mtime_ns']}-{info['size']}":
+                        continue
+                    entries = list(old.iterdir())
+                    if any(f.is_symlink() or not f.is_file() or not re.fullmatch(
+                            r"seg_\d+\.ts|manifest\.json|index\.m3u8", f.name) for f in entries):
+                        continue
+                    for f in entries:
+                        f.unlink()
+                    old.rmdir()
+                    log.info("Expired unused HLS generation for %s", episode.episode_id)
+            except (ValueError, TypeError, KeyError, OSError) as exc:
+                log.warning("Skipping HLS cleanup for %s: %s", episode.episode_id, exc)
 
     def start(self) -> None:
         """Start the always-on 24/7 background broadcast ticker (runs continuously regardless of viewers)."""
@@ -279,6 +316,7 @@ class LiveBroadcastChannel:
         def _loop() -> None:
             log.info("Live 24/7 HLS broadcaster thread started")
             next_scan = 0.0
+            next_cleanup = time.monotonic() + 300
             while not self._stop_event.is_set():
                 try:
                     # Pre-segment any newly synced episodes off-lock before ticking the timeline
@@ -286,6 +324,9 @@ class LiveBroadcastChannel:
                         for ep, mp4 in self._playable_episodes():
                             self._schedule_presegment(ep, mp4)
                         next_scan = time.monotonic() + 10
+                    if time.monotonic() >= next_cleanup:
+                        next_cleanup = time.monotonic() + 6 * 3600
+                        threading.Thread(target=self._expire_segments, name="hls-cleanup", daemon=True).start()
                     with self._lock:
                         active = self._advance_locked(time.time())
                         if active and active[-1].seq != self._last_tick_seq:

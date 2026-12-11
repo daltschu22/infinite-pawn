@@ -628,7 +628,8 @@
           const external = cli ? `<div class="batch-row">Command-line batch · ${cli.target ? cli.target + " episodes requested" : "continuous production"}</div>` : "";
           document.getElementById("batch-list").innerHTML = external + d.batches.map(b => `
             <div class="batch-row"><strong>${b.requested} episode${b.requested === 1 ? "" : "s"} requested</strong>
-              · ${esc(b.status)} · ${b.unwritten} to write · ${b.waiting_to_render} waiting to render · ${b.rendering} rendering · ${b.finished} finished${b.failed ? ` · ${b.failed} failed` : ""}
+              · ${esc(b.status)} · ${b.unwritten} to write · ${b.waiting_to_render} waiting to render · ${b.rendering} rendering${b.archiving ? ` · ${b.archiving} waiting for NAS` : ""} · ${b.finished} finished${b.failed ? ` · ${b.failed} failed` : ""}
+              ${b.error && b.status !== "failed" ? `<div class="err-text">${esc(b.error)}</div>` : ""}
               ${b.status === "failed" ? `<button class="btn" data-retry="${esc(b.id)}">Retry unfinished work</button>
               <div class="err-text">${esc(b.error)}</div>` : ""}
             </div>`).join("");
@@ -672,8 +673,8 @@
 
         const st = d.storage || {};
         document.getElementById("storage-label").textContent = st.library_dir ? "NAS · finished video" : "Local episode storage";
-        document.getElementById("kpi-storage").textContent = st.unavailable ? "Unavailable" : fmtBytes(st.episodes_bytes);
-        document.getElementById("kpi-storage-sub").textContent = st.unavailable ? st.library_dir : `${fmtBytes(st.workspace_bytes)} full workspace · ${fmtBytes(st.disk_free_bytes)} free · ${st.library_dir || st.data_dir}`;
+        document.getElementById("kpi-storage").textContent = st.checking ? "Checking…" : st.unavailable ? "Unavailable" : fmtBytes(st.episodes_bytes);
+        document.getElementById("kpi-storage-sub").textContent = st.checking ? "Measuring episode storage" : st.unavailable ? st.library_dir : `${fmtBytes(st.workspace_bytes)} full workspace · ${fmtBytes(st.disk_free_bytes)} free · ${st.library_dir || st.data_dir}`;
 
         const cfg = d.config || {};
         document.getElementById("config-chips").innerHTML = [

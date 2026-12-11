@@ -19,12 +19,30 @@ from .backends.spark_studio import SparkStudioBackend
 from .compositor import probe_duration
 from .config import Settings, nearest_valid_frames
 from .db import Store
+from .dialogue import spoken_words
+from .media_checks import check_media, file_hash
 from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
 from .spark_mode import SparkModeClient
 
 
 log = logging.getLogger(__name__)
+
+
+def _fingerprint(*inputs: Any) -> str:
+    return hashlib.sha256(json.dumps(inputs, default=file_hash, sort_keys=True).encode()).hexdigest()
+
+
+def _matches(path: Path, signature: str) -> bool:
+    try:
+        record = json.loads(path.with_suffix(".inputs.json").read_text())
+        return record["inputs"] == signature and record["output"] == file_hash(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _record(path: Path, signature: str) -> None:
+    write_metadata(path.with_suffix(".inputs.json"), {"inputs": signature, "output": file_hash(path)})
 
 
 def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -> bool:
@@ -64,7 +82,7 @@ def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -
 def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = 90, max_frames: int = 243) -> int:
     """Compute a tight 17n+5 frame count matching natural English speech pace (~3.25 words/sec + 0.35s breath)
     so MiniMax H3 Ref2VA never has excess dead air that causes pre-speech mumbling or word repetitions."""
-    words = max(4, len(dialogue.split()))
+    words = max(4, spoken_words(dialogue))
     est_sec = max(3.6, min(9.8, (words / 3.25) + 0.35))
     wanted = max(min_frames, min(max_frames, round(est_sec * 24.0)))
     return nearest_valid_frames(wanted)
@@ -328,11 +346,13 @@ class EpisodeRenderer:
         elif use_drama:
             drama_takes: list[dict[str, Any]] = []
             take_shot_indices: list[int] = []
+            voice_keys: dict[int, str] = {}
             for shot in script.shots:
                 guest = guest_refs.get(shot.speaker)
                 suffix = f"_{guest[0].stem}" if guest else ""
                 wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}{suffix}.wav"
-                if skip_existing and wav_out.is_file() and wav_out.stat().st_size > 8_000:
+                voice_keys[shot.index] = _fingerprint(shot.dialogue, voice_refs.get(shot.speaker), self.settings.voice_engine)
+                if skip_existing and _matches(wav_out, voice_keys[shot.index]) and wav_out.stat().st_size > 8_000:
                     shot_voice_wavs[shot.index] = wav_out
                     existing_dur = probe_duration(wav_out)
                     if existing_dur > 0.5:
@@ -356,6 +376,7 @@ class EpisodeRenderer:
                 results = self.backend.synthesize_voices_batch(drama_takes)
                 for s_idx, res in zip(take_shot_indices, results):
                     shot_voice_wavs[s_idx] = res["output_path"]
+                    _record(Path(res["output_path"]), voice_keys[s_idx])
                     # Fit clip length cleanly to full spoken take duration (never truncating >8s takes!)
                     shot_frame_counts[s_idx] = frames_for_audio_duration(res["audio_s"])
 
@@ -364,7 +385,11 @@ class EpisodeRenderer:
         customer_ref = refs_dir / "customer.png"
         expert_ref = refs_dir / "expert.png"
 
-        if not (skip_existing and item_ref.is_file()):
+        image_settings = (self.settings.image_model, w, h, style, script.episode_id)
+        item_key = _fingerprint(image_settings, script.item_visual_prompt)
+        customer_key = _fingerprint(image_settings, script.customer_visual_prompt)
+        expert_key = _fingerprint(image_settings, expert_identity, script.expert_visual_prompt, script.expert_credential)
+        if not (skip_existing and _matches(item_ref, item_key)):
             log.info("[%s] Generating episode item reference", script.episode_id)
             self.backend.generate_image(
                 f"{script.item_visual_prompt} Resting centered on a black velvet appraisal mat, studio clarity, {style}",
@@ -373,8 +398,9 @@ class EpisodeRenderer:
                 height=h,
                 seed=_stable_seed(f"{script.episode_id}:item"),
             )
+            _record(item_ref, item_key)
 
-        if not (skip_existing and customer_ref.is_file()):
+        if not (skip_existing and _matches(customer_ref, customer_key)):
             log.info("[%s] Generating customer portrait: %s", script.episode_id, script.customer_name)
             self.backend.generate_image(
                 f"{script.customer_visual_prompt} Medium close-up portrait inside a Las Vegas pawn shop. {style}",
@@ -383,9 +409,10 @@ class EpisodeRenderer:
                 height=h,
                 seed=_stable_seed(f"{script.episode_id}:customer"),
             )
+            _record(customer_ref, customer_key)
 
         uses_expert = any("expert" in s.cast_refs for s in script.shots)
-        if uses_expert and not (skip_existing and expert_ref.is_file()):
+        if uses_expert and not (skip_existing and _matches(expert_ref, expert_key)):
             cached_ref = self.settings.bible_assets_dir / "experts" / f"{_stable_seed(expert_identity)}.png"
             if returning_guest and cached_ref.is_file():
                 shutil.copyfile(cached_ref, expert_ref)
@@ -401,6 +428,8 @@ class EpisodeRenderer:
                         portrait = Path(tmp) / "portrait.png"
                         shutil.copyfile(expert_ref, portrait)
                         portrait.replace(cached_ref)
+
+            _record(expert_ref, expert_key)
 
         role_image_map: dict[str, Path] = {"customer": customer_ref}
         for key in self.bible["cast"]:
@@ -430,10 +459,6 @@ class EpisodeRenderer:
             reuse_key = (plate_kind, shot.speaker)
             if has_real_plates and plate_kind == "counter" and shot.speaker != "customer" and (shot.speaker != "expert" or caller == "brick"):
                 shot_is_two_shot[shot.index] = True
-
-            if skip_existing and kf_path.is_file():
-                reused_keyframes.setdefault(reuse_key, kf_path)
-                continue
 
             # Reuse already-composed real-set keyframe for the same (set, speaker) in this episode:
             # cuts 16-shot keyframe generation from ~8m to ~2.5m AND improves visual continuity across cutbacks!
@@ -551,6 +576,10 @@ class EpisodeRenderer:
                     shot.speaker,
                     len(ref_list),
                 )
+                image_key = _fingerprint(image_settings, edit_prompt, ref_list, shot.index)
+                if skip_existing and _matches(kf_path, image_key):
+                    reused_keyframes[reuse_key] = kf_path
+                    continue
                 self.backend.edit_image(
                     ref_list,
                     edit_prompt,
@@ -559,6 +588,7 @@ class EpisodeRenderer:
                     height=h,
                     seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
                 )
+                _record(kf_path, image_key)
                 reused_keyframes[reuse_key] = kf_path
                 continue
 
@@ -571,6 +601,9 @@ class EpisodeRenderer:
                 ref_list.append(item_ref)
 
             log.info("[%s] Composing keyframe %d/%d (%s) with %d refs", script.episode_id, shot.index, len(script.shots), shot.beat, len(ref_list))
+            image_key = _fingerprint(image_settings, shot.keyframe_prompt, ref_list, shot.index)
+            if skip_existing and _matches(kf_path, image_key):
+                continue
             self.backend.edit_image(
                 ref_list,
                 shot.keyframe_prompt,
@@ -579,6 +612,8 @@ class EpisodeRenderer:
                 height=h,
                 seed=_stable_seed(f"{script.episode_id}:kf:{shot.index}"),
             )
+
+            _record(kf_path, image_key)
 
         # --- PHASE 2: ALL VIDEO+AUDIO CLIPS WHILE VIDEO MODEL IS WARM IN VRAM ---
         video_backend: MediaBackend = self.backend
@@ -598,10 +633,6 @@ class EpisodeRenderer:
             frames = shot_frame_counts.get(shot.index, shot.frames)
             guest = guest_refs.get(shot.speaker)
             voice_id = guest[0].stem if guest else None
-            if skip_existing and clip_path.is_file() and (not guest or recorded.get(clip_path.name) == voice_id):
-                if reusable_clip(clip_path, w, h, frames, self.settings.video_mode):
-                    continue
-                log.warning("[%s] Replacing incomplete or mismatched saved clip %s", script.episode_id, clip_path.name)
 
             # Prefer the exact Drama 3 synthesized spoken take as <Audio 1> / driving audio
             spoken_wav = shot_voice_wavs.get(shot.index)
@@ -634,16 +665,6 @@ class EpisodeRenderer:
                 ref_image_count=len(ref_imgs) if (ref_imgs and use_ref2va) else 0,
                 is_two_shot=shot_is_two_shot.get(shot.index, False),
             )
-            log.info(
-                "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
-                script.episode_id,
-                shot.index,
-                len(script.shots),
-                shot.beat,
-                self.settings.video_mode,
-                frames,
-                shot.dialogue,
-            )
             gen_kwargs: dict[str, Any] = {
                 "first_frame": (ref_imgs[0] if ref_imgs else kf_path) if use_comfy_video else (None if use_ref2va else kf_path),
                 "ref_images": ref_imgs,
@@ -654,9 +675,32 @@ class EpisodeRenderer:
                 "steps": self.settings.video_steps,
                 "seed": _stable_seed(f"{script.episode_id}:vid:{shot.index}"),
             }
+            signature = _fingerprint(vprompt, gen_kwargs, self.settings.video_mode,
+                                     self.settings.video_backend, self.settings.video_lora)
+            if skip_existing and _matches(clip_path, signature):
+                if reusable_clip(clip_path, w, h, frames, self.settings.video_mode):
+                    continue
+            log.info(
+                "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
+                script.episode_id,
+                shot.index,
+                len(script.shots),
+                shot.beat,
+                self.settings.video_mode,
+                frames,
+                shot.dialogue,
+            )
             if isinstance(video_backend, SparkStudioBackend) and use_ref2va:
                 gen_kwargs["keep_server_warm"] = rendered_ref2va_in_batch
-            video_backend.generate_video(vprompt, clip_path, **gen_kwargs)
+            # An interrupted/invalid download must never look like a completed clip to Studio.
+            with tempfile.TemporaryDirectory(dir=clips_dir) as stage:
+                candidate = Path(stage) / clip_path.name
+                video_backend.generate_video(vprompt, candidate, **gen_kwargs)
+                if not reusable_clip(candidate, w, h, frames, self.settings.video_mode):
+                    raise ValueError(f"{clip_path.name}: frame count, dimensions or A/V packets failed validation")
+                check_media(candidate)
+                candidate.replace(clip_path)
+                _record(clip_path, signature)
             if guest:
                 recorded[clip_path.name] = voice_id
                 write_metadata(cast_record, recorded)

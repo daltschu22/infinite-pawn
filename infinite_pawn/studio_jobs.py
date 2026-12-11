@@ -16,7 +16,7 @@ from typing import Any
 
 from .media_library import ArchivePending
 from .db import episode_status_counts
-from .producer import EndlessProducer
+from .producer import EndlessProducer, archive_full
 
 
 log = logging.getLogger(__name__)
@@ -133,6 +133,7 @@ class StudioQueue:
                        b.requested - count(e.episode_id) AS unwritten,
                        count(CASE WHEN e.status = 'scripted' THEN 1 END) AS waiting_to_render,
                        count(CASE WHEN e.status = 'rendering' THEN 1 END) AS rendering,
+                       count(CASE WHEN e.status = 'archiving' THEN 1 END) AS archiving,
                        count(CASE WHEN e.status = 'failed' THEN 1 END) AS failed,
                        count(CASE WHEN e.status = 'ready' THEN 1 END) AS finished
                 FROM studio_batches b LEFT JOIN studio_batch_episodes m ON m.batch_id = b.id
@@ -168,25 +169,48 @@ class StudioQueue:
         if job is None:
             return
         batch_id = job["id"]
-        self.set_status(batch_id, "running")
-        remaining = job["requested"] - len(self.episodes(batch_id))
-        write_error = ""
-        if remaining > 0:
+        self.set_status(batch_id, "running", job["error"])
+        # A failed premise must not abandon the remaining slots. Keep the LLM
+        # warm for the entire writing phase, even when a slot needs a fresh pitch.
+        write_error = job["error"]
+        misses = 0
+        while not write_error:
+            before = len(self.episodes(batch_id))
+            remaining = job["requested"] - before
+            if remaining <= 0:
+                break
             try:
                 producer.write_batch(count=remaining, allow_fallback=False, studio_batch_id=batch_id)
+                break
             except Exception as exc:
-                log.exception("Script generation stopped in batch %s", batch_id)
-                write_error = str(exc)[:500]
+                misses = 1 if len(self.episodes(batch_id)) > before else misses + 1
+                log.exception("Script attempt %d failed in batch %s", misses, batch_id)
+                if misses >= 3:
+                    write_error = f"Writing paused after repeated failures: {exc}"[:500]
+                    self.set_status(batch_id, "running", write_error)
+                    break
 
-        for ep in self.episodes(batch_id):
-            if ep["status"] == "ready" or ep["attempts"] >= MAX_RENDER_ATTEMPTS or ep["retry_after"] > time.time():
-                continue
+        archive_retry: dict[str, float] = {}
+        while True:
+            # Re-query after each episode. A retry due in 30 seconds should not
+            # wait for the entire queue to finish, or skip a manual Studio retry.
+            now = time.time()
+            eligible = [row for row in self.episodes(batch_id)
+                        if row["status"] != "ready" and row["attempts"] < MAX_RENDER_ATTEMPTS
+                        and row["retry_after"] <= now and archive_retry.get(row["episode_id"], 0) <= now]
+            if not eligible:
+                break
+            priority = {"archiving": 0, "rendering": 1, "failed": 2}
+            ep = min(eligible, key=lambda row: priority.get(row["status"], 3))
+            if ep["status"] not in ("archiving", "rendering") and archive_full(producer.store, producer.settings.data_dir):
+                log.warning("Holding new renders until the archive backlog drains or space recovers")
+                break
             episode_id = ep["episode_id"]
             try:
                 producer.render_episode(episode_id, skip_existing=True)
             except ArchivePending as exc:
                 log.warning("%s", exc)
-                return
+                archive_retry[episode_id] = time.time() + 60
             except Exception as exc:
                 log.exception("Render failed for %s in batch %s", episode_id, batch_id)
                 with self.connect() as conn:
@@ -211,6 +235,6 @@ class StudioQueue:
             """, (MAX_RENDER_ATTEMPTS, batch_id)).fetchone()
             if unfinished["ready"] == job["requested"]:
                 conn.execute("UPDATE studio_batches SET status = 'complete', error = '' WHERE id = ?", (batch_id,))
-            elif write_error or not unfinished["retryable"]:
+            elif not unfinished["retryable"]:
                 error = write_error or f'{unfinished["total"] - unfinished["ready"]} episode(s) exhausted render retries'
                 conn.execute("UPDATE studio_batches SET status = 'failed', error = ? WHERE id = ?", (error, batch_id))

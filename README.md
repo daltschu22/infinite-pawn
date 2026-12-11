@@ -130,13 +130,17 @@ infinite-pawn produce --buffer 10
 
 Coolify runs the `infinite-pawn` service from `docker-compose.yaml`. Create the external data volume named by `PAWN_DATA_VOLUME` before starting it. The service listens on container port 8095 and publishes to host loopback port 8794. The Cloudflare Tunnel sends the public hostname to that loopback origin. The player tunes into `/live/stream.m3u8` and the backend clock runs continuously.
 
-`/api/health` checks the catalog. `/api/health/broadcast` checks that a scheduled segment is readable and the stream is advancing. The player reads `/api/live` for the current episode. Viewer writes and legacy endpoints default to disabled.
+`/api/health` checks the catalog. `/api/health/broadcast` checks that a scheduled segment is readable and the stream is advancing. The container health check uses the broadcast endpoint. On a fresh installation, it reports unhealthy until the first episode starts airing. The player reads `/api/live` for the current episode. Viewer writes and legacy endpoints default to disabled.
 
-On the producer, the local Studio shows queued scripts, render estimates, saved clips, completed episodes and their publication status. The Studio controls belong on the home network. The local visitor panel reads the station's existing access log over SSH while Studio is open. It shows player page loads and playlist requests recorded by the current station container in the last 15 minutes. Repeat requests are included. Completed workspaces live under `PAWN_LIBRARY_DIR`. Each archive includes the finished MP4 and its script.
+On the producer, the local Studio shows queued scripts, render estimates, saved clips, completed episodes and their publication status. The Studio controls belong on the home network. The local visitor panel reads the station's existing access log over SSH while Studio is open. It shows player page loads and playlist requests recorded by the current station container in the last 15 minutes. Repeat requests are included. Completed workspaces live under `PAWN_LIBRARY_DIR`. Each new archive includes the finished MP4, script, original takes, dry assembly and music edit timing. Intermediate numbered cuts are omitted. The worker holds up to four completed episodes locally when the archive is unavailable and pauses earlier if free space falls below 5 GiB.
 
-- Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. The producer host runs this independently of the render queue.
+The compositor uses a 24 fps edit clock and aligns keyframes to four-second boundaries. The broadcaster probes packet timestamps, copies compatible video and falls back to transcoding older masters. It retains superseded HLS caches for at least a day after their replacement, protecting any generation in the current broadcast timeline.
+
+The writer reviews the last 24 deals for repetition and checks spoken length after expanding prices. Each new take passes a packet and decode check before entering the clip cache. A saved take requires matching generation inputs and content hashes for reuse. Unsigned takes from older workspaces are rebuilt on a requested rerender.
+
+- Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. Studio relies on the independent one-minute publisher timer. Each pending revision is sent separately. Run `infinite-pawn sync-coolify` for full reconciliation.
 - Run `scripts/sync-to-coolify.sh --prune` to preview remote-only episode IDs. Pass selected IDs after `--prune` to withdraw them from the station. Their media and votes are retained.
-- Run `infinite-pawn backup-catalog` to make an online SQLite snapshot at `catalog/latest.sqlite3` beside the library. The producer host also runs it daily. To check a restore, copy the snapshot to a local temporary directory, run SQLite `PRAGMA integrity_check` there, and verify the episode and batch counts.
+- Run `infinite-pawn backup-catalog` to make an online SQLite snapshot at `catalog/latest.sqlite3` beside the library. The daily backup also rotates seven verified weekday copies in the same directory. To check a restore, copy the snapshot to a local temporary directory, run SQLite `PRAGMA integrity_check` there, and verify the episode and batch counts.
 
 ## Licenses
 

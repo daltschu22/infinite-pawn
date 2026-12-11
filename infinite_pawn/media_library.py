@@ -1,6 +1,7 @@
 """Publish a completed episode directory and keep existing catalog paths valid."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import filecmp
 import json
 import sqlite3
@@ -41,6 +42,13 @@ def backup_catalog(database: Path, library: Path) -> None:
         shutil.copy2(local, candidate)
         if not filecmp.cmp(local, candidate, shallow=False):
             raise OSError("Catalog snapshot transfer failed verification")
+        # Seven rotating recovery points plus the stable path used by restores.
+        day = datetime.now(timezone.utc).isoweekday()
+        slot = Path(stage) / "weekday.sqlite3"
+        shutil.copy2(local, slot)
+        if not filecmp.cmp(local, slot, shallow=False):
+            raise OSError("Daily catalog snapshot failed verification")
+        slot.replace(target / f"weekday-{day}.sqlite3")
         candidate.replace(target / "latest.sqlite3")
 
 
@@ -84,16 +92,23 @@ def archive_episode(source: Path, library: Path) -> None:
     if not (source / "episode.mp4").is_file():
         raise RuntimeError(f"Missing completed video in {source}")
 
+    # Future assemblies store their edit timing explicitly. Their numbered
+    # intermediate cuts can be omitted without affecting a later music remix.
+    exclude = []
+    if ((source / "composed/timing.json").is_file()
+            and (source / "composed/assembled_no_bed.mp4").is_file()
+            and (not destination.exists() or (destination / "composed/timing.json").is_file())):
+        exclude = ["--exclude=/composed/[0-9][0-9]*.mp4", "--exclude=/composed/concat.txt"]
     # A failed or interrupted transfer leaves the complete working copy in place.
     with tempfile.TemporaryDirectory(prefix=".incoming-", dir=library) as stage:
         candidate = destination
         if not destination.exists():
             candidate = Path(stage) / source.name
             candidate.mkdir()
-            subprocess.run(["rsync", "-rlt", "--", f"{source}/", f"{candidate}/"], check=True)
+            subprocess.run(["rsync", "-rlt", *exclude, "--", f"{source}/", f"{candidate}/"], check=True)
         # Dry run compares checksums, links, timestamps, and unexpected files in the destination.
         check = subprocess.run(
-            ["rsync", "--dry-run", "--delete", "--checksum", "--itemize-changes", "-rl", "--",
+            ["rsync", "--dry-run", "--delete", "--checksum", "--itemize-changes", "-rl", *exclude, "--",
              f"{source}/", f"{candidate}/"], capture_output=True, text=True, check=True,
         )
         if check.stdout.strip():

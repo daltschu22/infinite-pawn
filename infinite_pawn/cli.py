@@ -193,7 +193,8 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         return 0
 
     if args.cmd == "studio-work":
-        StudioQueue(settings.db_path).process(EndlessProducer(settings, bible, store))
+        # The independent publisher timer picks up ready revisions, even during GPU work.
+        StudioQueue(settings.db_path).process(EndlessProducer(settings, bible, store, publish_inline=False))
         return 0
 
     if args.cmd == "init-bible":

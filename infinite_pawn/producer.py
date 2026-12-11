@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import time
@@ -14,6 +16,7 @@ from .backends import create_backend
 from .compositor import EpisodeCompositor, probe_duration
 from .config import Settings
 from .db import Store
+from .media_checks import check_media, file_hash
 from .media_library import ArchivePending, archive_episode, render_workspace, write_metadata
 from .models import EpisodeScript
 from .render_timing import clip_save_times, mark_render_start, shot_pace
@@ -32,19 +35,35 @@ def publish_catalog(settings: Settings, store: Store, *, pending_only: bool = Fa
     script = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
     env = dict(os.environ, PAWN_DATA_DIR=str(settings.data_dir), PAWN_COOLIFY_SSH=settings.coolify_ssh,
                PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid)
-    try:
-        result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=600)
-        if result.returncode:
-            raise RuntimeError((result.stderr or result.stdout).strip()[-500:] or "Coolify sync failed")
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
-        store.publish_failed(pending, str(exc))
-        raise
+    # The automatic publisher isolates file errors and acknowledgements by revision.
+    # An explicit full sync still reconciles the whole library (including submissions).
+    targets = [key for key, row in pending.items() if not row["published_at"]] if pending_only else [None]
+    failures = []
+    for target in targets:
+        args = ["bash", str(script)]
+        if target is not None:
+            args.extend(["--episode", target])
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=600)
+            if result.returncode:
+                raise RuntimeError((result.stderr or result.stdout).strip()[-500:] or "Coolify sync failed")
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            store.publish_failed({target: pending[target]} if target else pending, str(exc))
+            failures.append(f"{target or 'catalog'}: {exc}")
+    if failures:
+        raise RuntimeError(" | ".join(failures))
+
+
+def archive_full(store: Store, data_dir: Path) -> bool:
+    waiting = store.count_by_status().get("archiving", 0)
+    return waiting >= 4 or (waiting > 0 and shutil.disk_usage(data_dir).free < 5 * 1024**3)
 
 
 class EndlessProducer:
     """Orchestrates endless Pawn Stars generation with graceful Spark GPU mode cooperation."""
 
-    def __init__(self, settings: Settings, bible: dict[str, Any], store: Store):
+    def __init__(self, settings: Settings, bible: dict[str, Any], store: Store, *, publish_inline: bool = True):
+        self.publish_inline = publish_inline
         self.settings = settings
         self.bible = bible
         self.store = store
@@ -85,6 +104,7 @@ class EndlessProducer:
                 log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
                 script = self.writer.write_episode(
                     recent_items=recent,
+                    recent_scripts=self.store.recent_scripts(),
                     ledger_items=ledger,
                     requested_item=sub.item_name,
                     requested_price=sub.asking_price,
@@ -97,6 +117,7 @@ class EndlessProducer:
             else:
                 script = self.writer.write_episode(
                     recent_items=recent,
+                    recent_scripts=self.store.recent_scripts(),
                     ledger_items=ledger,
                     allow_fallback=allow_fallback,
                 )
@@ -115,17 +136,25 @@ class EndlessProducer:
 
         active = self.settings.episodes_dir / episode_id
         checkpoint = active / "render-complete.json"
+        script_hash = hashlib.sha256(rec.script_json.encode()).hexdigest()
         final = active / "episode.mp4"
         if skip_existing and rec.status != "ready" and final.is_file():
             if checkpoint.is_file():
                 completed = json.loads(checkpoint.read_text())
-                if completed["episode_id"] == episode_id and final.stat().st_size == completed["bytes"]:
+                if (completed["episode_id"] == episode_id and final.stat().st_size == completed["bytes"]
+                        and completed.get("script_hash", script_hash) == script_hash
+                        and ("video_hash" not in completed or completed["video_hash"] == file_hash(final))):
+                    if "video_hash" not in completed:
+                        check_media(final)
                     return self._finish_archive(episode_id, active, completed["duration_sec"])
+                if rec.status == "archiving":
+                    raise ArchivePending(f"{episode_id}: completed archive checkpoint needs review")
             elif self.settings.library_dir and (self.settings.library_dir / episode_id / "episode.mp4").is_file():
                 # A pre-checkpoint worker could stop after the NAS rename. Verify the existing
                 # archive against the original workspace before adding any new metadata to it.
                 duration = probe_duration(final)
                 if duration > 0:
+                    check_media(final)
                     return self._finish_archive(episode_id, active, duration)
 
         if rec.status == "archiving" and (not active.is_dir() or not (active / "episode.mp4").is_file()):
@@ -155,7 +184,10 @@ class EndlessProducer:
                 saved = clip_save_times(work) if not published else []
                 video, thumb, dur = self.compositor.compose_episode(script, ep_dir, clips)
                 write_metadata(work / "script.json", script.to_dict())
-                write_metadata(work / "render-complete.json", {"episode_id": episode_id, "duration_sec": dur, "bytes": video.stat().st_size})
+                write_metadata(work / "render-complete.json", {
+                    "episode_id": episode_id, "duration_sec": dur, "bytes": video.stat().st_size,
+                    "script_hash": script_hash, "video_hash": file_hash(video),
+                })
             compose_sec = time.monotonic() - t_after_render
             timing = {
                 "episode_id": episode_id,
@@ -211,7 +243,7 @@ class EndlessProducer:
         return str(final), duration
 
     def _maybe_sync_coolify(self) -> None:
-        if self.settings.coolify_auto_sync:
+        if self.publish_inline and self.settings.coolify_auto_sync:
             try:
                 publish_catalog(self.settings, self.store, pending_only=True)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -236,6 +268,7 @@ class EndlessProducer:
     ) -> None:
         """Continuously top up scripts and render episodes indefinitely (or up to max_episodes)."""
         rendered_count = 0
+        retry_archive = 0.0
         log.info(
             "Starting Infinite Pawn endless producer (backend=%s, auto_switch=%s, buffer=%d)",
             self.settings.video_backend,
@@ -245,14 +278,22 @@ class EndlessProducer:
         while max_episodes == 0 or rendered_count < max_episodes:
             counts = self.store.count_by_status()
             # This loop runs under the CLI producer lock. Finish interrupted work first.
-            interrupted = self.store.list_episodes(status="archiving", limit=1) or self.store.list_episodes(status="rendering", limit=1)
+            interrupted = self.store.list_episodes(status="rendering", limit=1)
+            if not interrupted and time.monotonic() >= retry_archive:
+                interrupted = self.store.list_episodes(status="archiving", limit=1)
             if interrupted:
                 try:
                     self.render_episode(interrupted[0].episode_id)
                     rendered_count += 1
+                except ArchivePending as exc:
+                    log.warning("%s", exc)
+                    retry_archive = time.monotonic() + 60
                 except Exception as exc:
                     log.warning("Could not resume %s: %s", interrupted[0].episode_id, exc)
                     time.sleep(idle_sleep_sec)
+                continue
+            if archive_full(self.store, self.settings.data_dir):
+                time.sleep(idle_sleep_sec)
                 continue
             queued_scripts = counts.get("scripted", 0) + counts.get("rendering", 0)
             has_submission = self.store.next_pending_submission() is not None

@@ -21,11 +21,11 @@ services:
     mem_reservation: 256m
     cpus: 2.0
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8095/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8095/api/health/broadcast"]
       interval: 20s
       timeout: 5s
       retries: 3
-      start_period: 30s
+      start_period: 60s
 
 volumes:
   infinite-pawn-data:

@@ -12,6 +12,7 @@ from typing import Any
 import requests
 
 from .config import Settings, nearest_valid_frames
+from .dialogue import MAX_SPOKEN_WORDS, NUMBER, recent_patterns, spoken_words
 from .models import EpisodeScript, ShotSpec
 from .script_corpus import sample_real_deal_excerpts
 
@@ -34,7 +35,7 @@ CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
   * Never write choppy staccato fragments ("Chipped housing. Cash, right there. Deal?" or "It ran. Original bulbs.").
   * Never write cheesy cartoon exclamations or nonsensical non-sequiturs ("Whoa, that thing is blinding! I could drive a car!").
   * Never write awkward oddball dollar amounts like $351 or $970 — real pawn shops always negotiate in clean round numbers ($50, $150, $350, $500, $750, $1,200, $2,500).
-- Every shot's `dialogue` should be **14 to 24 words** (1 or 2 smooth, natural spoken sentences that actually react to what the previous speaker just said, fitting comfortably in 5 to 7 seconds).
+- Vary reply length. A simple answer can be short. Aim for 8–20 spoken words, at most 24 including prices and dates. Do not pad replies with generic agreement.
 
 VISUAL CONTINUITY RULE:
 Describe concrete, filmable visual details (facial expressions, hand gestures, the object resting on the black velvet mat on the glass counter). Avoid text on screens or impossible physics.
@@ -393,7 +394,8 @@ _PRICE_FORMAT = (
     "Use [OFFER] for the actual final offer, [ASK] for the original ask and [VALUE] for the appraisal. "
     "Use [BID:amount] for each earlier shop bid and its echoes, [COUNTER:amount] for a seller counter, "
     "and [COST:amount] for unrelated costs, with whole digits inside the brackets. "
-    "Build a plausible negotiation leading to the final offer. The shop must be able to honor its earlier bids. "
+    "Keep shop bids at or below the final offer. Seller counters stay between the final offer and "
+    "the original ask and move down, shop bids move up. Do not bid above the seller's own price. "
     "On the final shop line name [OFFER] if positive. Label every spoken cash amount in the negotiation and exit. "
     "REPLACE the spoken amounts inline; a tag appended after the sentence does not count. Example for a $200 "
     "final price: buyer 'I could start at [BID:100].', seller 'Could you do [COUNTER:300]?', buyer "
@@ -421,6 +423,8 @@ def _bind_prices(raw: dict, cast: dict) -> None:
         text = re.sub(r"\[(OFFER|ASK|VALUE):\s*\$?[\d,]+\]", r"[\1]", shot["dialogue"], flags=re.I)
         shot["dialogue"] = re.sub(r"\[(BID|COUNTER|COST):\s*\$?([\d,]+)\]",
                                  lambda m: "[" + m[1].upper() + ":" + m[2].replace(",", "") + "]", text, flags=re.I)
+    if offer < 0 or offer > int(raw["asking_price"]):
+        raise ValueError("The shop cannot offer more than the original ask or a negative amount")
     if raw.get("deal_closed") and offer <= 0:
         raise ValueError("An accepted deal needs a positive final offer")
     invalid = [i for i in negotiation if not _valid_price_line(shots[i]["dialogue"], i == close, offer)]
@@ -428,6 +432,20 @@ def _bind_prices(raw: dict, cast: dict) -> None:
         raise ValueError(f"Correct the price or placeholder in shots {[i + 1 for i in invalid]}. "
                          "Earlier shop bids cannot exceed the final offer. Put [OFFER] in the final shop offer.")
 
+    # Only track new numbers proposed by that side, not echoes or unrelated costs.
+    bid, counter = 0, int(raw["asking_price"])
+    for i in negotiation:
+        shot = shots[i]
+        for kind, value in _BID.findall(shot["dialogue"]):
+            amount = int(value)
+            if kind == "COUNTER" and shot["speaker"] == "customer":
+                if not max(offer, 1) <= amount <= counter:
+                    raise ValueError(f"Seller counter in shot {i+1} must be between {offer} and {counter}")
+                counter = amount
+            elif kind == "BID" and shot["speaker"] in cast:
+                if not max(bid, 1) <= amount <= offer:
+                    raise ValueError(f"Shop bid in shot {i+1} must be between {bid} and {offer}")
+                bid = amount
     for shot in shots:
         text = _BID.sub(lambda m: _format_money(int(m[2])), shot["dialogue"])
         for token, field in _PRICE_TOKENS.items():
@@ -538,18 +556,22 @@ class EpisodeWriter:
         deal_closes = False if is_instant_pass else (random.random() < 0.68)
 
         forced_ask = int(requested_price) if requested_price and int(requested_price) > 0 else None
+        def asking_price(anchors: list[int]) -> int:
+            # Keep the scale of the premise but avoid a tiny menu of exact prices.
+            return forced_ask or _round_pawn_price(random.choice(anchors) * random.uniform(0.7, 1.3))
+
         if is_instant_pass:
-            sample_ask = forced_ask or random.choice([4500, 12000, 28000, 65000])
+            sample_ask = asking_price([4500, 12000, 28000, 65000])
             sample_appraised = min(sample_ask, random.choice([20, 35, 50]))
             sample_offer = 0
             outcome_hint = "INSTANT PASS: Brick/Pops exposes an unmistakable tell proving it's a modern reproduction. Offer is $0, deal_closed is false."
         elif authentic_find:
-            sample_ask = forced_ask or random.choice([1200, 3500, 6500, 14000, 25000, 48000])
+            sample_ask = asking_price([1200, 3500, 6500, 14000, 25000, 48000])
             if random.random() < 0.2:
                 sample_appraised = _round_pawn_price(sample_ask * random.uniform(1.15, 1.8))
             else:
                 sample_appraised = _round_pawn_price(sample_ask * random.uniform(0.5, 0.95))
-            sample_offer = _round_pawn_price(sample_appraised * random.uniform(0.35, 0.6))
+            sample_offer = min(sample_ask, _round_pawn_price(sample_appraised * random.uniform(0.35, 0.6)))
             loan_note = " The customer is asking for a short-term PAWN LOAN rather than selling outright." if is_pawn_loan else ""
             outcome_hint = (
                 f"GENUINE RARE FIND: The item IS authentic and historically fascinating (real value around ${_format_money(sample_appraised)[1:]}).{loan_note} "
@@ -557,9 +579,9 @@ class EpisodeWriter:
                 + ("The deal CLOSES after tough haggling." if deal_closes else "The customer WALKS OUT holding firm on their price.")
             )
         else:
-            sample_ask = forced_ask or random.choice([900, 2500, 8000, 19000, 42000])
+            sample_ask = asking_price([900, 2500, 8000, 19000, 42000])
             sample_appraised = min(sample_ask, random.choice([50, 100, 150, 250, 450]))
-            sample_offer = _round_pawn_price(sample_appraised * random.uniform(0.3, 0.55))
+            sample_offer = min(sample_ask, _round_pawn_price(sample_appraised * random.uniform(0.3, 0.55)))
             outcome_hint = (
                 f"REALITY CHECK: Interesting backstory, but condition/rarity/market reality puts true value around ${_format_money(sample_appraised)[1:]}. "
                 f"Brick lowballs around ${_format_money(sample_offer)[1:]}. "
@@ -596,13 +618,18 @@ class EpisodeWriter:
                 casting += (" Consider one of these contacts only if their day job answers the actual question. "
                             "Keep the object and its provenance intact. Use a one-off if the connection is loose.\n" + choices)
 
-        # Dynamically vary beat count on longer archetypes so episodes naturally span 4 to 10 shots (~30s to ~85s)!
+        # Vary the outline itself. Extra bargaining turns form a pair, and a
+        # coworker's reaction is optional unless the premise depends on it.
         raw_beats = list(archetype["beats"])
-        optional_drops = {"customer_confessional", "brick_confessional", "haggle_open"}
-        if len(raw_beats) >= 8 and random.random() < 0.45:
-            droppable = [i for i, (b, _, _) in enumerate(raw_beats) if b in optional_drops]
-            if droppable:
-                raw_beats.pop(random.choice(droppable))
+        if len(raw_beats) >= 8:
+            omit = set()
+            if random.random() < 0.5:
+                omit.update({"customer_counter_2", "brick_pushback_2"})
+            if random.random() < 0.5:
+                omit.update({"chumbo_banter", "chumbo_confessional_2"})
+            if random.random() < 0.45:
+                omit.add(random.choice(["customer_confessional", "brick_confessional", "brick_confessional_2"]))
+            raw_beats = [entry for entry in raw_beats if entry[0] not in omit]
 
         shots_schema = []
         for idx, (beat, default_speaker, guidance) in enumerate(raw_beats, start=1):
@@ -611,7 +638,7 @@ class EpisodeWriter:
                     "index": idx,
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
-                    "dialogue": f"10-20 words: {_outline(guidance)}",
+                    "dialogue": f"Up to 20 spoken words: {_outline(guidance)}",
                     "action": "Concrete physical gesture/expression while speaking.",
                     "camera": "Broadcast reality-TV shot framing.",
                 }
@@ -682,7 +709,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
 {expert_fields}  "shots": {json.dumps(shots_schema, indent=2)}
 }}
 
-Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max) so it finishes cleanly inside a 5-second video clip!"""
+Keep lines under 24 spoken words. Use a short answer when that's all the situation needs."""
 
     def _hydrate_episode(
         self,
@@ -980,7 +1007,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
         except ValueError as exc:
             raise ValueError(f"Invalid script JSON (finish={finish}, output_tokens={tokens}, answer_chars={len(content)})") from exc
 
-    def _polish_dialogue(self, raw: dict[str, Any], *, headers: dict[str, str]) -> dict[str, Any]:
+    def _polish_dialogue(self, raw: dict[str, Any], *, headers: dict[str, str], history: str = "") -> dict[str, Any]:
         """Pass-2 Script Doctor: rewrite stiff/corny/illogical AI dialogue into real human Pawn Stars conversation."""
         shots = raw.get("shots") or []
         if not shots:
@@ -1020,7 +1047,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             "   - Customers & Experts: sound like real normal people, NOT actors reading ad copy.\n"
             "   - Use our show's names (Brick, Hoss, Chumbo, Pops, Gold & Aluminum Pawn) when addressing people.\n"
             f"4. Keep exact price facts consistent (asking=${ask:,}, appraised=${appraised:,}, final_offer=${offer:,}, deal_closed={closed}).\n"
-            "5. Keep each line to 14-24 natural spoken words (1 or 2 smooth sentences) so it speaks cleanly in 5-7 seconds.\n"
+            "5. Vary line length, usually 8–20 spoken words and never over 24 including prices. Keep short replies short. Drop routine acknowledgments.\n"
             'Return ONLY a JSON object: {"shots": [{"index": 1, "dialogue": "..."}, ...]}.'
         )
 
@@ -1039,7 +1066,7 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             "model": self.settings.llm_model,
             "messages": [
                 {"role": "system", "content": doctor_sys},
-                {"role": "user", "content": doctor_user},
+                {"role": "user", "content": doctor_user + "\n" + history},
             ],
             "temperature": 0.55,
             "max_tokens": 3200,
@@ -1050,10 +1077,10 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             if by_idx:
                 for i, s in enumerate(shots):
                     s_idx = int(s.get("index", i + 1))
-                    if s_idx in by_idx and len(by_idx[s_idx].split()) >= 5:
+                    if by_idx.get(s_idx):
                         s["dialogue"] = by_idx[s_idx]
-        except Exception:
-            pass
+        except (requests.RequestException, ValueError, KeyError, TypeError, OverflowError) as exc:
+            log.warning("Keeping original dialogue after polish failure: %s", exc)
         return raw
 
     def _reconcile_prices(self, raw: dict, headers: dict) -> None:
@@ -1107,10 +1134,35 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                 raw["shots"][i]["dialogue"] = line
         _bind_prices(raw, self.bible["cast"])
 
+    def _fit_dialogue(self, raw: dict, headers: dict) -> None:
+        """Shorten only over-budget takes after expanding all price placeholders."""
+        for _ in range(2):
+            long = [shot for shot in raw["shots"] if spoken_words(shot["dialogue"]) > MAX_SPOKEN_WORDS]
+            if not long:
+                return
+            reply = self._request_json({
+                "model": self.settings.llm_model, "temperature": 0.25, "max_tokens": 1800,
+                "messages": [{"role": "system", "content":
+                              'Shorten each line to about 12 spoken words. Preserve all numbers exactly, '
+                              'the speaker, intent, and any acceptance or refusal. No placeholders. '
+                              'Return {"lines":["one shortened line per input, in order"]}.'},
+                             {"role": "user", "content": json.dumps([s["dialogue"] for s in long])}],
+            }, headers, 80)
+            lines = reply.get("lines")
+            if not isinstance(lines, list) or len(lines) != len(long):
+                continue
+            for shot, text in zip(long, lines):
+                if (isinstance(text, str) and 1 <= spoken_words(text) <= MAX_SPOKEN_WORDS
+                        and "[" not in text and NUMBER.findall(text) == NUMBER.findall(shot["dialogue"])):
+                    shot["dialogue"] = text.strip()
+        if any(spoken_words(s["dialogue"]) > MAX_SPOKEN_WORDS for s in raw["shots"]):
+            raise ValueError("Shorten long lines, especially dates and prices, to fit 24 spoken words")
+
     def write_episode(
         self,
         *,
         recent_items: list[str] | None = None,
+        recent_scripts: list[dict] | None = None,
         ledger_items: list[str] | None = None,
         requested_item: str = "",
         requested_price: int | None = None,
@@ -1165,6 +1217,9 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
             pitched_item=pitched_item,
             guest_matches=guest_matches,
         )
+        history = recent_patterns(recent_scripts or [])
+        if history:
+            user_prompt += "\n" + history
 
         payload: dict[str, Any] = {
             "model": self.settings.llm_model,
@@ -1203,8 +1258,17 @@ Double-check that EVERY `dialogue` string is crisp and natural (10-20 words max)
                     raise ValueError("Use actual cast keys for staff speakers.")
                 if requested_price and int(requested_price) > 0:
                     raw["asking_price"] = int(requested_price)
-                raw = self._polish_dialogue(raw, headers=headers)
+                raw.setdefault("appraised_value", 0)
+                if not isinstance(raw.get("deal_closed"), bool):
+                    raise ValueError("deal_closed must be a JSON boolean")
+                ask, offer = int(raw["asking_price"]), int(raw["final_offer"])
+                if ask <= 0 or not 0 <= offer <= ask or (raw["deal_closed"] and not offer):
+                    raise ValueError("The final offer must be between zero and the ask, positive if accepted")
+                for i, shot in enumerate(raw["shots"], start=1):
+                    shot["index"] = i
+                raw = self._polish_dialogue(raw, headers=headers, history=history)
                 self._reconcile_prices(raw, headers)
+                self._fit_dialogue(raw, headers)
                 script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
                 call = next((i for i, shot in enumerate(script.shots) if
                              shot.beat == "call_buddy" and shot.speaker in self.bible["cast"]), None)

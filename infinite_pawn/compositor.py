@@ -16,6 +16,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from .audio_fx import ensure_audio_fx, opening_tracks
 from .config import Settings
 from .db import Store
+from .media_checks import FPS, SEGMENT_FRAMES, check_media, picture_frames, streams
+from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
 
 
@@ -79,27 +81,6 @@ def probe_duration(video_path: Path) -> float:
     )
     data = json.loads(res.stdout)
     return float(data.get("format", {}).get("duration") or 0.0)
-
-
-def probe_has_audio(video_path: Path) -> bool:
-    res = subprocess.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "a",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "csv=p=0",
-            str(video_path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return bool(res.stdout.strip())
 
 
 def probe_stream_durations(video_path: Path) -> tuple[float, float]:
@@ -438,7 +419,18 @@ def render_history_fact_card(
     return output_path
 
 
-BUMPER_DURATION = 2.6
+BUMPER_FRAMES = round(2.6 * FPS)
+BUMPER_DURATION = BUMPER_FRAMES / FPS
+
+
+def _video_options(start: int) -> list[str]:
+    # Each cut starts with an IDR. Also force IDRs on the episode-wide HLS
+    # grid so a stream copy can split on exact boundaries across edit points.
+    first = (-start) % SEGMENT_FRAMES
+    return ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-r", str(FPS),
+            "-g", str(SEGMENT_FRAMES), "-keyint_min", "1", "-sc_threshold", "0",
+            "-flags", "+cgop", "-force_key_frames", f"expr:gte(n,{first}+n_forced*{SEGMENT_FRAMES})"]
+
 
 
 class EpisodeCompositor:
@@ -470,7 +462,12 @@ class EpisodeCompositor:
         comp_dir = ep_dir / "composed"
         comp_dir.mkdir(parents=True, exist_ok=True)
 
-        segments: list[Path] = []
+        if not shot_clips or len(shot_clips) != len(script.shots):
+            raise ValueError("Incomplete shot list")
+        segments: list[tuple[Path, int]] = []
+        cursor = BUMPER_FRAMES
+        cut_frames = [picture_frames(streams(clip)[0]) for clip in shot_clips]
+        middle = max(2, len(script.shots) // 2)
 
         # Persistent top-right channel bug (stays rock-steady across bumper, trivia card, and every cut; never fades)
         bug_png = comp_dir / "channel_bug.png"
@@ -488,16 +485,16 @@ class EpisodeCompositor:
                 "-v",
                 "error",
                 "-y",
-                "-loop",
+                "-framerate", str(FPS), "-loop",
                 "1",
                 "-t",
-                f"{bumper_dur:.1f}",
+                f"{bumper_dur:.8f}",
                 "-i",
                 str(bumper_png),
-                "-loop",
+                "-framerate", str(FPS), "-loop",
                 "1",
                 "-t",
-                f"{bumper_dur:.1f}",
+                f"{bumper_dur:.8f}",
                 "-i",
                 str(bug_png),
                 "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
@@ -509,14 +506,7 @@ class EpisodeCompositor:
                 "[vout]",
                 "-map",
                 "[aout]",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "20",
-                "-r",
-                "24",
+                *_video_options(0),
                 "-c:a",
                 "alac",
                 "-sample_fmt",
@@ -526,15 +516,15 @@ class EpisodeCompositor:
                 "-ac",
                 "2",
                 "-t",
-                f"{bumper_dur:.3f}",
+                f"{bumper_dur:.8f}",
                 str(bumper_mp4),
             ],
             check=True,
         )
-        segments.append(bumper_mp4)
+        segments.append((bumper_mp4, BUMPER_FRAMES))
 
         # Optional mid-deal Pawn Stars black-and-gold History Trivia Card (inserted after beat 2 or 3!)
-        fact_inserted = False
+        transition = None
         fact_card_mp4: Path | None = None
         if script.history_facts:
             fact_png = comp_dir / "history_fact_card.png"
@@ -546,13 +536,13 @@ class EpisodeCompositor:
                     "-v",
                     "error",
                     "-y",
-                    "-loop",
+                    "-framerate", str(FPS), "-loop",
                     "1",
                     "-t",
                     "3.0",
                     "-i",
                     str(fact_png),
-                    "-loop",
+                    "-framerate", str(FPS), "-loop",
                     "1",
                     "-t",
                     "3.0",
@@ -570,14 +560,7 @@ class EpisodeCompositor:
                     "[vout]",
                     "-map",
                     "[aout]",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "medium",
-                    "-crf",
-                    "20",
-                    "-r",
-                    "24",
+                    *_video_options(BUMPER_FRAMES + sum(cut_frames[:middle])),
                     "-c:a",
                     "alac",
                     "-sample_fmt",
@@ -594,13 +577,12 @@ class EpisodeCompositor:
             )
 
         # 2. Compose each shot with persistent static channel bug + optional fading lower-third chyron
-        for shot, raw_clip in zip(script.shots, shot_clips):
+        for position, (shot, raw_clip, frames) in enumerate(zip(script.shots, shot_clips, cut_frames), 1):
             overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
             render_chyron_overlay(shot, self.bible, width=w, height=h, output_path=overlay_png, include_bug=False)
             out_seg = comp_dir / f"{shot.index:02d}_{shot.beat}.mp4"
 
-            dur = max(1.0, probe_duration(raw_clip))
-            has_audio = probe_has_audio(raw_clip)
+            dur = frames / FPS
             sting_key = shot.sting_before
             # Drop the synthetic Karplus-Strong `blues_short` plink over dialogue when real broadcast music is active!
             if sting_key == "blues_short" and has_real_music:
@@ -623,16 +605,16 @@ class EpisodeCompositor:
                 "-y",
                 "-i",
                 str(raw_clip),
-                "-loop",
+                "-framerate", str(FPS), "-loop",
                 "1",
                 "-t",
-                f"{dur:.3f}",
+                f"{dur:.8f}",
                 "-i",
                 str(overlay_png),
-                "-loop",
+                "-framerate", str(FPS), "-loop",
                 "1",
                 "-t",
-                f"{dur:.3f}",
+                f"{dur:.8f}",
                 "-i",
                 str(bug_png),
             ]
@@ -640,30 +622,18 @@ class EpisodeCompositor:
             # Keep each audio stream the exact length of its picture before concatenation.
             audio_tail = (
                 f"aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
-                f"apad=whole_dur={dur:.3f},atrim=0:{dur:.3f}"
+                f"apad=whole_dur={dur:.8f},atrim=0:{dur:.8f}"
             )
-            speech = dialogue_filter(raw_clip) if has_audio else ""
+            speech = dialogue_filter(raw_clip)
             if sting_path and sting_path.is_file():
                 cmd += ["-i", str(sting_path)]
-                if has_audio:
-                    afilter = (
-                        f"[0:a]{speech}[speech];"
-                        "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
-                        f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
-                    )
-                else:
-                    afilter = (
-                        f"anullsrc=r=44100:cl=stereo:d={dur:.3f}[sil];"
-                        "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[sting];"
-                        f"[sil][sting]amix=inputs=2:duration=first:normalize=0,{audio_tail}[aout]"
-                    )
+                afilter = (
+                    f"[0:a]{speech}[speech];"
+                    "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
+                    f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
+                )
             else:
-                if has_audio:
-                    afilter = (
-                        f"[0:a]{speech},{audio_tail}[aout]"
-                    )
-                else:
-                    afilter = f"anullsrc=r=44100:cl=stereo:d={dur:.3f},{audio_tail}[aout]"
+                afilter = f"[0:a]{speech},{audio_tail}[aout]"
 
             cmd += [
                 "-filter_complex",
@@ -672,14 +642,7 @@ class EpisodeCompositor:
                 "[vout]",
                 "-map",
                 "[aout]",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "medium",
-                "-crf",
-                "20",
-                "-r",
-                "24",
+                *_video_options(cursor),
                 "-c:a",
                 "alac",
                 "-sample_fmt",
@@ -689,19 +652,25 @@ class EpisodeCompositor:
                 "-ac",
                 "2",
                 "-t",
-                f"{dur:.3f}",
+                f"{dur:.8f}",
                 str(out_seg),
             ]
             subprocess.run(cmd, check=True)
-            segments.append(out_seg)
-            if fact_card_mp4 and not fact_inserted and shot.index == max(2, len(script.shots) // 2):
-                segments.append(fact_card_mp4)
-                fact_inserted = True
+            segments.append((out_seg, frames))
+            cursor += frames
+            if position == middle:
+                if fact_card_mp4:
+                    segments.append((fact_card_mp4, 3 * FPS))
+                    cursor += 3 * FPS
+                transition = (cursor - BUMPER_FRAMES) / FPS
+
+        # Keep the exact score transition for future remixes without individual cuts.
+        write_metadata(comp_dir / "timing.json", {"intro": bumper_dur, "transition": transition})
 
         # 3. Concatenate bumper + all shots into assembled broadcast MP4
         concat_list = comp_dir / "concat.txt"
         concat_list.write_text(
-            "\n".join(f"file '{seg.resolve().as_posix()}'" for seg in segments) + "\n",
+            "\n".join(f"file '{seg.name}'\nduration {count / FPS:.9f}" for seg, count in segments) + "\n",
             encoding="utf-8",
         )
         final_mp4 = ep_dir / "episode.mp4"
@@ -731,6 +700,8 @@ class EpisodeCompositor:
 
         v_dur, a_dur = self.mix_episode_music(script, comp_dir, final_mp4)
 
+        check_media(final_mp4, master_frames=cursor)
+
         # 4. Crisp thumbnail (use bumper or first shot keyframe)
         thumb_jpg = ep_dir / "thumbnail.jpg"
         Image.open(bumper_png).convert("RGB").save(thumb_jpg, quality=90)
@@ -750,7 +721,9 @@ class EpisodeCompositor:
 
         dry = comp_dir / "assembled_no_bed.mp4"
         total = probe_duration(dry)
-        intro = BUMPER_DURATION
+        timing = comp_dir / "timing.json"
+        edit = json.loads(timing.read_text()) if timing.is_file() else {}
+        intro = edit.get("intro", 2.6)
         body = total - intro
         if body <= 0:
             raise ValueError(f"Missing episode body in {dry}")
@@ -773,7 +746,9 @@ class EpisodeCompositor:
                 card = comp_dir / "03b_fact_card.mp4"
                 if script.history_facts and card.is_file():
                     cuts.append(card)
-                transition = sum(probe_duration(p) for p in cuts) if cuts and all(p.is_file() for p in cuts) else body / 2
+                transition = edit.get("transition") or (
+                    sum(probe_duration(p) for p in cuts) if cuts and all(p.is_file() for p in cuts) else body / 2
+                )
                 overlap = min(1.0, body / 4)
                 if not overlap <= transition <= body - overlap:
                     transition = body / 2
