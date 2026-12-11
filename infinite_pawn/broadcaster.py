@@ -16,6 +16,7 @@ import logging
 import math
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,7 @@ from typing import Any
 from .config import Settings
 from .db import Store
 from .models import EpisodeRecord
+from .rotation import mixed_episode_ids
 from .media_library import write_metadata
 
 
@@ -199,6 +201,9 @@ class LiveBroadcastChannel:
         self._discontinuity_seq: int = 0
         self._last_episode_id: str = ""
         self._up_next_title: str = ""
+        self._up_next_id = ""
+        self._round_seed = secrets.randbits(64)
+        self._round_played: set[str] = set()
         self._has_emitted_any: bool = False
         self._segmenting: set[str] = set()
         self._seg_lock = threading.Lock()
@@ -215,6 +220,9 @@ class LiveBroadcastChannel:
                 self._next_seq = timeline[-1].seq + 1
                 self._last_episode_id = timeline[-1].episode_id
                 self._up_next_title = state.get("up_next", "")
+                self._up_next_id = state.get("up_next_id", "")
+                self._round_seed = int(state.get("round_seed", self._round_seed))
+                self._round_played = set(state.get("round_played", [seg.episode_id for seg in timeline]))
                 self._discontinuity_seq = int(state["discontinuities"])
                 self._has_emitted_any = True
                 self._timeline = timeline
@@ -225,6 +233,7 @@ class LiveBroadcastChannel:
 
     def _save_clock(self) -> None:
         write_metadata(self._checkpoint, {"discontinuities": self._discontinuity_seq, "up_next": self._up_next_title,
+            "round_seed": self._round_seed, "round_played": sorted(self._round_played), "up_next_id": self._up_next_id,
             "segments": [dict(asdict(seg), path=str(seg.path)) for seg in self._timeline]})
 
     def healthy(self) -> bool:
@@ -311,48 +320,34 @@ class LiveBroadcastChannel:
                 out.append((ep, mp4))
         return out
 
-    def _pick_next_episode(self, playable: list[tuple[EpisodeRecord, Path]]) -> tuple[EpisodeRecord, Path]:
-        if len(playable) == 1:
-            return playable[0]
-        ids = [ep.episode_id for ep, _ in playable]
-        if self._last_episode_id in ids:
-            idx = (ids.index(self._last_episode_id) + 1) % len(playable)
-            return playable[idx]
-        return playable[0]
+    def _next_in_round(self, oldest_first: list[str]) -> str:
+        if self._round_played.issuperset(oldest_first):
+            self._round_played.clear()
+            self._round_seed = secrets.randbits(64)
+        order = mixed_episode_ids(oldest_first, self._round_seed)
+        remaining = [episode_id for episode_id in order if episode_id not in self._round_played]
+        return next((ep for ep in remaining if ep != self._last_episode_id), remaining[0])
 
     def _queue_next_episode(self, start_at: float) -> bool:
-        playable = self._playable_episodes()
-        if not playable:
+        cached = {}
+        for ep, mp4 in self._playable_episodes():
+            segs = get_cached_hls_segments(mp4, self.settings.episodes_dir / ep.episode_id / "hls")
+            if segs:
+                cached[ep.episode_id] = (ep, segs)
+            else:
+                self._schedule_presegment(ep, mp4)
+        if not cached:
             self._up_next_title = ""
             return False
 
-        ep, mp4 = self._pick_next_episode(playable)
-        hls_dir = self.settings.episodes_dir / ep.episode_id / "hls"
-        segs = get_cached_hls_segments(mp4, hls_dir)
-        if segs is None:
-            # Avoid blocking live HTTP requests on FFmpeg when another episode is already segmented!
-            cached_playable: list[tuple[EpisodeRecord, Path, list[tuple[Path, float]]]] = []
-            for cand_ep, cand_mp4 in playable:
-                cand_segs = get_cached_hls_segments(cand_mp4, self.settings.episodes_dir / cand_ep.episode_id / "hls")
-                if cand_segs is not None:
-                    cached_playable.append((cand_ep, cand_mp4, cand_segs))
-            if cached_playable:
-                self._schedule_presegment(ep, mp4)
-                # Pick next already-cached episode cleanly
-                cached_ids = [e.episode_id for e, _, _ in cached_playable]
-                if self._last_episode_id in cached_ids and len(cached_playable) > 1:
-                    nxt = (cached_ids.index(self._last_episode_id) + 1) % len(cached_playable)
-                    ep, mp4, segs = cached_playable[nxt]
-                else:
-                    ep, mp4, segs = cached_playable[0]
-            else:
-                self._schedule_presegment(ep, mp4)
-                return False
-
-        # Warm any remaining unsegmented episodes in the background so future transitions are instant
-        for cand_ep, cand_mp4 in playable:
-            if cand_ep.episode_id != ep.episode_id:
-                self._schedule_presegment(cand_ep, cand_mp4)
+        oldest_first = sorted(cached, key=lambda key: (cached[key][0].rendered_at or cached[key][0].created_at, key))
+        next_id = self._up_next_id
+        if not next_id and self._up_next_title:
+            # Older checkpoints advertised a title without saving its episode ID.
+            next_id = next((key for key, (ep, _) in cached.items() if ep.title == self._up_next_title), "")
+        if next_id not in cached or (next_id == self._last_episode_id and len(cached) > 1):
+            next_id = self._next_in_round(oldest_first)
+        ep, segs = cached[next_id]
 
         cursor = start_at
         for idx, (seg_path, dur) in enumerate(segs):
@@ -378,10 +373,9 @@ class LiveBroadcastChannel:
 
         self._has_emitted_any = True
         self._last_episode_id = ep.episode_id
-        # Compute up-next title for metadata banner
-        ids = [e.episode_id for e, _ in playable]
-        nxt_idx = (ids.index(ep.episode_id) + 1) % len(playable)
-        self._up_next_title = playable[nxt_idx][0].title if len(playable) > 1 else ""
+        self._round_played.add(ep.episode_id)
+        self._up_next_id = self._next_in_round(oldest_first)
+        self._up_next_title = cached[self._up_next_id][0].title if len(cached) > 1 else ""
         self._save_clock()
         return True
 

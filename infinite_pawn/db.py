@@ -13,6 +13,7 @@ import sqlite3
 from typing import Any
 
 from .models import EpisodeRecord, EpisodeScript, SubmissionRecord
+from .rotation import mixed_episode_ids
 
 
 def _utc_now() -> str:
@@ -413,6 +414,21 @@ class Store:
                 (status, status, search, search, limit, offset),
             ).fetchall()
         return [self._row_to_episode(r) for r in rows]
+
+    def list_mixed_ready_episodes(self, seed: int, limit: int, offset: int, search: str) -> list[EpisodeRecord]:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            ids = [row[0] for row in conn.execute("""
+                SELECT episode_id FROM episodes WHERE status = 'ready'
+                AND (? = '' OR instr(lower(title || ' ' || item_name || ' ' || episode_id), lower(?)) > 0)
+                ORDER BY COALESCE(NULLIF(rendered_at, ''), created_at), episode_id
+            """, (search, search))]
+            page = mixed_episode_ids(ids, seed)[offset:offset + limit]
+            if not page:
+                return []
+            slots = ",".join("?" for _ in page)
+            rows = {r["episode_id"]: r for r in conn.execute(f"SELECT * FROM episodes WHERE episode_id IN ({slots})", page)}
+        return [self._row_to_episode(rows[key]) for key in page]
 
     def list_ready_episodes_chronological(self) -> list[EpisodeRecord]:
         with self._connect() as conn:
