@@ -130,7 +130,7 @@ Coolify runs the `infinite-pawn` service from `docker-compose.yaml`. Create the 
 
 `/api/health` checks the catalog. `/api/health/broadcast` checks that a scheduled segment is readable and the stream is advancing. The player reads `/api/live` for the current episode. Viewer writes and legacy endpoints default to disabled.
 
-On the producer, the local Studio shows queued scripts, render estimates, saved clips, completed episodes and their publication status. The Studio controls belong on the home network. Completed workspaces live under `PAWN_LIBRARY_DIR`. Each archive includes the finished MP4 and its script.
+On the producer, the local Studio shows queued scripts, render estimates, saved clips, completed episodes and their publication status. The Studio controls belong on the home network. The visitor panel estimates browsers playing in the last 90 seconds and distinct browsers active over 24 hours and seven days. The player uses a random browser slot that expires after seven inactive days and honors Do Not Track and Global Privacy Control. The minute-by-minute publisher copies only aggregate counts to Studio over SSH. Completed workspaces live under `PAWN_LIBRARY_DIR`. Each archive includes the finished MP4 and its script.
 
 - Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. The producer host runs this independently of the render queue.
 - Run `scripts/sync-to-coolify.sh --prune` to preview remote-only episode IDs. Pass selected IDs after `--prune` to withdraw them from the station. Their media and votes are retained.

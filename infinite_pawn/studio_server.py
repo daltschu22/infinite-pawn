@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+from .audience import studio_totals
 from .config import Settings, load_show_bible
 from .db import Store
 from .render_timing import clip_save_times, render_started_at, shot_pace
@@ -464,6 +465,7 @@ def create_studio_app(
                 "avg_recent_min": round(avg_sec / 60.0, 1) if avg_sec else None,
                 "est_queue_hours": round(queue_sec / 3600.0, 1) if queued_total else 0.0,
             },
+            "audience": studio_totals(cfg.data_dir),
             "broadcast_live": _get_public_broadcast() if public_url else None,
             "ready_runtime_sec": store.ready_runtime_sec(),
             "storage": _get_storage_stats(),

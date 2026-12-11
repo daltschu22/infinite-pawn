@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import json
 import logging
+import re
+import sqlite3
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from .audience import PlayerAudience
 from .broadcaster import LiveBroadcastChannel
 from .config import Settings, load_show_bible
 from .db import Store
@@ -55,6 +58,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(cfg.db_path)
     spark_mode = SparkModeClient(cfg.spark_mode_url)
     broadcaster = LiveBroadcastChannel(cfg, store)
+    try:
+        audience = PlayerAudience(cfg.data_dir)
+    except sqlite3.Error:
+        log.exception("Visitor measurement unavailable")
+        audience = None
+
     @asynccontextmanager
     async def lifespan(app):
         broadcaster.start()
@@ -115,6 +124,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def broadcast_health() -> JSONResponse:
         ok = broadcaster.healthy()
         return JSONResponse({"ok": ok}, status_code=200 if ok else 503, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/player/presence", status_code=204)
+    def player_presence(request: Request) -> Response:
+        signal = re.fullmatch(r"([0-9a-f]{5})/(open|playing)", request.headers.get("x-pawn-presence", ""))
+        if audience and signal and request.headers.get("sec-fetch-site", "same-origin") == "same-origin":
+            try:
+                audience.observe(int(signal[1], 16), signal[2] == "playing")
+            except sqlite3.Error:
+                return Response(status_code=503, headers={"Cache-Control": "no-store"})
+        return Response(status_code=204, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/live")
     def api_live() -> JSONResponse:

@@ -182,6 +182,9 @@
     }
     .episode-clock dt { color: var(--muted); font-size: 12px; }
     .episode-clock dd { margin: 3px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .audience-card { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 36px; }
+    .audience-card dl { margin: 0; }
+    .audience-card dd { font-size: 19px; }
     .log-box {
       font-family: "JetBrains Mono", monospace;
       font-size: 11.5px;
@@ -431,6 +434,16 @@
       </div>
     </section>
 
+    <section class="card audience-card" aria-labelledby="audience-title">
+      <div><h2 id="audience-title" class="section-title">Public station visitors</h2>
+        <div id="audience-status" class="kpi-sub">Waiting for station totals…</div></div>
+      <dl class="episode-clock">
+        <div><dt>Playing · last 90 seconds</dt><dd id="audience-watching">—</dd></div>
+        <div><dt>Visitors · last 24 hours</dt><dd id="audience-day">—</dd></div>
+        <div><dt>Visitors · last 7 days</dt><dd id="audience-week">—</dd></div>
+      </dl>
+    </section>
+
     <section class="card">
       <div class="section-head">
         <h2 class="section-title">Active Pipeline Job</h2>
@@ -561,6 +574,20 @@
       return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
     }
 
+    function renderAudience(data) {
+      const fresh = data && Date.now() - data.as_of * 1000 < 180000;
+      for (const key of ["watching", "day", "week"]) {
+        document.getElementById("audience-" + key).textContent =
+          fresh ? data[key].toLocaleString() : "—";
+      }
+      const status = document.getElementById("audience-status");
+      if (!data) status.textContent = "Waiting for station totals…";
+      else if (!fresh) status.textContent = "Last update " + timestamp(data.as_of * 1000);
+      else status.textContent = "Estimated browsers · updated " +
+        new Date(data.as_of * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+      status.title = data ? "Collection began " + timestamp(data.started * 1000) : "";
+    }
+
     async function refreshOverview() {
       if (overviewPending) return;
       overviewPending = true;
@@ -597,6 +624,7 @@
               <div class="err-text">${esc(b.error)}</div>` : ""}
             </div>`).join("");
         }
+        renderAudience(d.audience);
         const c = d.counts;
         document.getElementById("kpi-counts").textContent = `${c.in_production} in production`;
         document.getElementById("kpi-counts-sub").textContent =
@@ -705,6 +733,7 @@
           `).join("");
         }
       } catch {
+        renderAudience(null);
         renderClock = null;
         document.getElementById("episode-clock").hidden = true;
         document.getElementById("updated-at").textContent = "Status unavailable · retrying";

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import subprocess
 from pathlib import Path
 import sys
 
@@ -624,6 +625,12 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         return 0
 
     if args.cmd == "sync-coolify":
+        if args.pending_only and settings.coolify_auto_sync:
+            from .audience import pull_station_totals
+            try:
+                pull_station_totals(settings)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                logging.warning("Could not refresh Studio visitor totals: %s", exc)
         if not args.pending_only or settings.coolify_auto_sync:
             publish_catalog(settings, store, pending_only=args.pending_only)
         return 0
