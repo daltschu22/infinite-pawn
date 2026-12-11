@@ -47,6 +47,8 @@ cp .env.example .env
 
 ### 2. Provision all DGX Spark models & engines
 
+The GPU installer requires an existing Imagination Studio checkout on the target GPU machine. It runs `oneshot-setup-spark.sh`, `scripts/setup-voice.sh`, and `spark/comfy.sh` from that checkout. Export `PAWN_SPARK_STUDIO_APP` with its absolute path before running `scripts/setup-spark.sh`. If Studio uses a shell environment file, export its location as `PAWN_SPARK_STUDIO_ENV`. Set `PAWN_SPARK_STUDIO_PYTHON` in the producer configuration to the Python executable that has the GPU dependencies. With SSH, these paths refer to files on the GPU machine.
+
 Before running, accept the gated FLUX3-K license on Hugging Face (`https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy`) with the account logged into Spark (`hf auth login`).
 
 ```bash
@@ -135,3 +137,7 @@ On the producer, the local Studio shows queued scripts, render estimates, saved 
 - Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. The producer host runs this independently of the render queue.
 - Run `scripts/sync-to-coolify.sh --prune` to preview remote-only episode IDs. Pass selected IDs after `--prune` to withdraw them from the station. Their media and votes are retained.
 - Run `infinite-pawn backup-catalog` to make an online SQLite snapshot at `catalog/latest.sqlite3` beside the library. The producer host also runs it daily. To check a restore, copy the snapshot to a local temporary directory, run SQLite `PRAGMA integrity_check` there, and verify the episode and batch counts.
+
+## Licenses
+
+The project code uses the [MIT license](LICENSE). The bundled hls.js 1.5.17 player uses [Apache 2.0](infinite_pawn/web/vendor/Apache-2.0.txt) and includes its [upstream notices](infinite_pawn/web/vendor/hls.LICENSE.txt). The guest recordings have separate [LibriSpeech credits and license terms](infinite_pawn/bible/guest_voices/CREDITS.md).
