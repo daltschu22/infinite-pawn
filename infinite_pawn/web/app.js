@@ -1,10 +1,12 @@
 const playerShell = document.getElementById("player-shell");
 const player = document.getElementById("tv-player");
-const emptyState = document.getElementById("tv-empty");
-const pillLive = document.getElementById("pill-live");
+const poster = document.getElementById("poster");
+const statusLabel = document.getElementById("status");
+const programLabel = document.getElementById("program-label");
 const nowTitle = document.getElementById("now-title");
 const nowSub = document.getElementById("now-sub");
-const upNextBox = document.getElementById("up-next-box");
+const upNext = document.getElementById("up-next");
+const upNextTitle = document.getElementById("up-next-title");
 const dealStrip = document.getElementById("deal-strip");
 const stripAsk = document.getElementById("strip-ask");
 const muteBtn = document.getElementById("mute-btn");
@@ -12,89 +14,77 @@ const muteIcon = document.getElementById("mute-icon");
 const volSlider = document.getElementById("vol-slider");
 const fsBtn = document.getElementById("fs-btn");
 const fsIcon = document.getElementById("fs-icon");
+const theaterBtn = document.getElementById("theater-btn");
+const playBtn = document.getElementById("play-btn");
+const retryBtn = document.getElementById("retry-btn");
+const useHls = window.Hls?.isSupported();
 
 let hls = null;
 let streamAttached = false;
-let userToggledMute = false;
-let removeUnlockListeners = null;
+let hasProgram = false;
+let autoplayMuted = false;
 let controlsTimer;
 
-function showControls(event) {
+function showControls() {
   clearTimeout(controlsTimer);
   playerShell.classList.remove("controls-idle");
-  if (event?.type === "keydown" || (event?.type === "focusin" && event.target.matches(":focus-visible"))) {
-    return;
-  }
   controlsTimer = setTimeout(() => playerShell.classList.add("controls-idle"), 3000);
 }
 
-for (const type of ["pointerenter", "pointermove", "pointerdown", "pointerup", "pointercancel", "keydown", "focusin", "focusout"]) {
+for (const type of ["pointerenter", "pointermove", "pointerdown", "pointerup", "keydown", "focusin", "focusout"]) {
   playerShell.addEventListener(type, showControls);
 }
 
-function clearAutoplayUnlock() {
-  if (removeUnlockListeners) {
-    removeUnlockListeners();
-    removeUnlockListeners = null;
-  }
-}
-
-function startPlaybackWithSound() {
-  if (!userToggledMute) {
-    player.muted = false;
-    if (player.volume === 0) player.volume = 1.0;
-  }
-  syncAudioUI();
-  const p = player.play();
-  if (p && typeof p.catch === "function") {
-    p.catch(() => {
-      // Browser autoplay policy blocked unmuted start; start muted and unmute on first interaction
-      player.muted = true;
-      syncAudioUI();
-      player.play().catch(() => {});
-      clearAutoplayUnlock();
-      const unlock = (ev) => {
-        clearAutoplayUnlock();
-        // Let the mute button / volume slider handle its own click without double-toggling!
-        if (ev && ev.target && (muteBtn.contains(ev.target) || volSlider.contains(ev.target))) {
-          return;
-        }
-        if (!userToggledMute) {
-          player.muted = false;
-          if (player.volume === 0) player.volume = 1.0;
-          syncAudioUI();
-        }
-        player.play().catch(() => {});
-      };
-      document.addEventListener("pointerdown", unlock);
-      document.addEventListener("keydown", unlock);
-      removeUnlockListeners = () => {
-        document.removeEventListener("pointerdown", unlock);
-        document.removeEventListener("keydown", unlock);
-      };
-    });
-  }
-}
-
-function fmtMoney(n) {
-  return "$" + Number(n || 0).toLocaleString("en-US");
-}
-
-function setLiveBadge(text, on) {
-  pillLive.replaceChildren();
-  const dot = document.createElement("span");
-  dot.className = "live-dot";
-  const label = document.createElement("span");
-  label.className = "status-label";
-  label.textContent = text;
-  pillLive.append(dot, label);
-  pillLive.classList.toggle("on", Boolean(on));
+function setButtonLabel(button, label) {
+  button.title = label;
+  button.setAttribute("aria-label", label);
 }
 
 function syncAudioUI() {
   const muted = player.muted || player.volume === 0;
-  muteIcon.textContent = muted ? "volume_off" : (player.volume < 0.5 ? "volume_down" : "volume_up");
+  const speaker = muted ? "x" : player.volume < 0.5 ? "low" : "high";
+  muteIcon.setAttribute("href", `/static/vendor/phosphor.svg#speaker-${speaker}-fill`);
+  setButtonLabel(muteBtn, muted ? "Unmute" : "Mute");
   volSlider.value = muted ? "0" : String(player.volume);
+  const level = Math.round(volSlider.value * 100) + "%";
+  volSlider.style.setProperty("--level", level);
+  volSlider.setAttribute("aria-valuetext", level);
+}
+
+const statusLabels = {
+  tuning: "Tuning in",
+  live: "Live",
+  buffering: "Buffering",
+  standby: "Standby",
+  paused: "Play live",
+  offline: "Reconnecting",
+  unsupported: "Unavailable",
+};
+
+function setState(state) {
+  if (playerShell.dataset.state === state) return;
+  playerShell.dataset.state = state;
+  statusLabel.textContent = statusLabels[state];
+  poster.hidden = state === "live" || state === "buffering";
+  playBtn.hidden = state !== "paused";
+  retryBtn.hidden = state !== "offline";
+  showControls();
+}
+
+function showProgram(episode, nextTitle, message) {
+  const title = episode?.title || "Gold & Aluminum Pawn";
+  const subtitle = message || episode?.item_name || "Gold & Aluminum Pawn · Las Vegas";
+  // Avoid announcing identical metadata on each poll.
+  if (hasProgram !== Boolean(episode) || nowTitle.textContent !== title || nowSub.textContent !== subtitle) {
+    hasProgram = Boolean(episode);
+    programLabel.textContent = hasProgram ? "Now playing" : "Channel 42";
+    nowTitle.textContent = title;
+    nowSub.textContent = subtitle;
+  }
+  dealStrip.hidden = !episode?.asking_price;
+  if (!dealStrip.hidden) stripAsk.textContent = "$" + Number(episode.asking_price).toLocaleString("en-US");
+  upNext.hidden = !nextTitle;
+  upNextTitle.textContent = nextTitle || "";
 }
 
 function snapToLive() {
@@ -106,12 +96,49 @@ function snapToLive() {
   }
 }
 
-function attachLiveStream(streamUrl) {
-  if (streamAttached || !streamUrl) return;
-  streamAttached = true;
-  emptyState.classList.add("hidden");
+async function startPlayback() {
+  try {
+    await player.play();
+  } catch (error) {
+    if (error.name !== "NotAllowedError" || !streamAttached) return;
+    if (!player.muted) {
+      player.muted = true;
+      autoplayMuted = true;
+      try {
+        await player.play();
+        return;
+      } catch (mutedError) {
+        if (mutedError.name !== "NotAllowedError") return;
+      }
+    }
+    setState("paused");
+  }
+}
 
-  if (window.Hls && window.Hls.isSupported()) {
+function disconnect() {
+  streamAttached = false;
+  if (hls) {
+    hls.destroy();
+    hls = null;
+  } else if (player.hasAttribute("src")) {
+    player.removeAttribute("src");
+    player.load();
+  }
+}
+
+function connectionLost() {
+  disconnect();
+  setState("offline");
+  showProgram(null, null, "The connection dropped. We’ll keep trying to reconnect.");
+}
+
+function attachLiveStream(streamUrl) {
+  if (streamAttached) return;
+  streamAttached = true;
+  // Keep the reconnect message stable while the automatic retry is in flight.
+  if (playerShell.dataset.state !== "offline") setState("tuning");
+
+  if (useHls) {
     hls = new window.Hls({
       lowLatencyMode: false,
       liveSyncDurationCount: 2,
@@ -120,90 +147,91 @@ function attachLiveStream(streamUrl) {
       maxBufferLength: 16,
       enableWorker: true,
     });
-    hls.loadSource(streamUrl);
-    hls.attachMedia(player);
-    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-      startPlaybackWithSound();
-    });
+    hls.on(window.Hls.Events.MANIFEST_PARSED, startPlayback);
     hls.on(window.Hls.Events.ERROR, (_ev, data) => {
       if (!data.fatal) return;
-      if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-        hls.startLoad();
-      } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+      if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
         hls.recoverMediaError();
       } else {
-        hls.destroy();
-        hls = null;
-        streamAttached = false;
-        setTimeout(() => refreshLive(), 3000);
+        // A fresh manifest will be requested on the next station poll.
+        connectionLost();
       }
     });
-  } else if (player.canPlayType("application/vnd.apple.mpegurl")) {
-    player.src = streamUrl;
-    player.addEventListener("loadedmetadata", () => {
-      startPlaybackWithSound();
-    }, { once: true });
+    hls.loadSource(streamUrl);
+    hls.attachMedia(player);
   } else {
-    emptyState.classList.remove("hidden");
+    player.src = streamUrl;
   }
 }
 
+let refreshing = false;
 async function refreshLive() {
+  if (refreshing) return;
+  refreshing = true;
+  let data;
   try {
-    const res = await fetch("/api/live", { cache: "no-store" });
-    if (!res.ok) return;
-    const data = await res.json();
-
-    if (!data.live || !data.now_playing) {
-      setLiveBadge("Standing by", false);
-      emptyState.classList.remove("hidden");
-      upNextBox.textContent = "";
-      dealStrip.classList.add("hidden");
-      return;
-    }
-
-    setLiveBadge("On air", true);
-    if (streamAttached && (hls || player.canPlayType("application/vnd.apple.mpegurl"))) emptyState.classList.add("hidden");
-    attachLiveStream(data.stream_url || "/live/stream.m3u8");
-    snapToLive();
-
-    const ep = data.now_playing;
-    nowTitle.textContent = ep.title || "";
-    nowSub.textContent = ep.item_name || "Gold & Aluminum Pawn · Las Vegas";
-    upNextBox.textContent = data.up_next_title ? `Up next: ${data.up_next_title}` : "";
-
-    if (ep.asking_price) {
-      stripAsk.textContent = fmtMoney(ep.asking_price);
-      dealStrip.classList.remove("hidden");
-    } else {
-      dealStrip.classList.add("hidden");
-    }
+    const res = await fetch("/api/live", { cache: "no-store", signal: AbortSignal.timeout?.(5000) });
+    if (!res.ok) throw new Error("Station metadata unavailable");
+    data = await res.json();
   } catch {
-    // transient network hiccup; retry on next poll
+    // A metadata outage shouldn't take a working stream off the air.
+    if (!streamAttached) attachLiveStream("/live/stream.m3u8");
+    return;
+  } finally {
+    refreshing = false;
   }
+
+  if (!data?.live || !data.now_playing) {
+    if (streamAttached) disconnect();
+    setState("standby");
+    showProgram(null, null, "The next broadcast will start automatically.");
+    return;
+  }
+  showProgram(data.now_playing, data.up_next_title);
+  attachLiveStream(data.stream_url || "/live/stream.m3u8");
+  snapToLive();
 }
 
 muteBtn.addEventListener("click", () => {
-  clearAutoplayUnlock();
-  userToggledMute = true;
-  if (player.muted || player.volume === 0) {
-    player.muted = false;
-    if (player.volume === 0) player.volume = 1.0;
-  } else {
-    player.muted = true;
-  }
-  player.play().catch(() => {});
+  autoplayMuted = false;
+  player.muted = !player.muted && player.volume > 0;
+  if (!player.muted && player.volume === 0) player.volume = 1;
+  if (streamAttached && player.paused) startPlayback();
   syncAudioUI();
 });
 
 volSlider.addEventListener("input", () => {
-  clearAutoplayUnlock();
-  userToggledMute = true;
-  const v = Number(volSlider.value);
-  player.volume = v;
-  player.muted = v === 0;
-  player.play().catch(() => {});
+  autoplayMuted = false;
+  player.volume = Number(volSlider.value);
+  player.muted = player.volume === 0;
+  if (streamAttached && player.paused) startPlayback();
   syncAudioUI();
+});
+
+// Only gestures on the broadcast should enable sound after muted autoplay.
+playerShell.addEventListener("click", (event) => {
+  if (autoplayMuted && !event.target.closest("button, input")) {
+    autoplayMuted = false;
+    player.muted = false;
+  }
+});
+
+playBtn.addEventListener("click", () => {
+  if (autoplayMuted) player.muted = false;
+  autoplayMuted = false;
+  snapToLive();
+  startPlayback();
+});
+
+retryBtn.addEventListener("click", () => {
+  setState("tuning");
+  refreshLive();
+});
+theaterBtn.addEventListener("click", () => {
+  const wide = document.body.classList.toggle("theater");
+  theaterBtn.setAttribute("aria-pressed", String(wide));
+  theaterBtn.title = wide ? "Exit theater mode" : "Theater mode";
+  playerShell.scrollIntoView({ block: "nearest" });
 });
 
 fsBtn.addEventListener("click", () => {
@@ -217,38 +245,85 @@ fsBtn.addEventListener("click", () => {
 });
 
 document.addEventListener("fullscreenchange", () => {
-  fsIcon.textContent = document.fullscreenElement ? "fullscreen_exit" : "fullscreen";
-  if (!fsBtn.matches(":focus-visible")) showControls();
+  const full = Boolean(document.fullscreenElement);
+  fsIcon.setAttribute("href", "/static/vendor/phosphor.svg#corners-" + (full ? "in" : "out"));
+  setButtonLabel(fsBtn, full ? "Exit fullscreen" : "Fullscreen");
+  showControls();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && streamAttached) {
+    snapToLive();
+    if (player.paused) startPlayback();
+  }
 });
 
 player.addEventListener("volumechange", syncAudioUI);
-
-// Keep live stream locked to live edge whenever a background tab becomes visible again
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    snapToLive();
-    player.play().catch(() => {});
-  }
+player.addEventListener("loadedmetadata", () => {
+  if (!hls && streamAttached) startPlayback();
 });
-
-player.addEventListener("playing", () => emptyState.classList.add("hidden"));
+player.addEventListener("playing", () => {
+  if (!streamAttached) return;
+  if (!hasProgram) {
+    showProgram(null, null, "Program details are temporarily unavailable.");
+  }
+  setState("live");
+});
+player.addEventListener("pause", () => {
+  if (streamAttached && !document.hidden && !player.error) setState("paused");
+});
+player.addEventListener("waiting", () => {
+  if (playerShell.dataset.state === "live") setState("buffering");
+});
 player.addEventListener("error", () => {
-  if (!hls && player.canPlayType("application/vnd.apple.mpegurl")) {
-    streamAttached = false;
-    emptyState.classList.remove("hidden");
+  if (!hls && streamAttached) connectionLost();
+});
+
+const about = document.getElementById("about-dialog");
+document.getElementById("about-btn").addEventListener("click", () => about.showModal());
+about.addEventListener("click", (event) => {
+  if (event.target === about) about.close();
+});
+
+const feedback = document.getElementById("share-feedback");
+let feedbackTimer;
+document.getElementById("share-btn").addEventListener("click", async () => {
+  const url = new URL("/", location.href).href;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: document.title, url });
+      return;
+    } catch (error) {
+      if (error.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    feedback.textContent = "Channel link copied";
+    clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => { feedback.textContent = ""; }, 2400);
+  } catch {
+    window.prompt("Copy the channel link", url);
   }
 });
 
-function boot() {
-  showControls();
-  syncAudioUI();
-  attachLiveStream("/live/stream.m3u8");
-  refreshLive();
-  setInterval(refreshLive, 6000);
+const vegasTime = document.getElementById("vegas-time");
+const clock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit",
+});
+function updateClock() {
+  const now = new Date();
+  vegasTime.dateTime = now.toISOString();
+  vegasTime.textContent = clock.format(now);
 }
 
-if (document.readyState === "loading") {
-  window.addEventListener("DOMContentLoaded", boot, { once: true });
+updateClock();
+setInterval(updateClock, 10000);
+syncAudioUI();
+if (useHls || player.canPlayType("application/vnd.apple.mpegurl")) {
+  refreshLive();
+  setInterval(refreshLive, 6000);
 } else {
-  boot();
+  setState("unsupported");
+  showProgram(null, null, "This browser can’t play the live stream. Try a different browser.");
 }
