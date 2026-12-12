@@ -331,8 +331,28 @@ def build_structured_writer_sft(
     # Keep duplicate transcripts (reruns) on one side of the split.
     deals = list({_transcript_hash(d): d for d in deals}.values())
     by_id = {d["deal_id"]: d for d in deals}
-    neg_deals = [d for d in deals if d.get("has_negotiation") and 150 <= d.get("word_count", 0) <= 950]
+    # An appraisal and a closing offer often straddle a commercial break. Use the
+    # closing act as the anchor and recover the setup from that same episode only.
+    episodes_path = corpus_dir / "episodes.jsonl"
+    episodes = {}
+    if episodes_path.is_file():
+        with episodes_path.open(encoding="utf-8") as stream:
+            episodes = {(r["season"], r["episode"]): r["transcript"] for r in map(json.loads, stream)}
+
+    def earlier_dialogue(deal: dict) -> str:
+        full = episodes.get((deal.get("season"), deal["episode"]), "")
+        start = full.find(deal["transcript"])
+        if start <= 0:
+            return ""
+        return full[max(0, start - 18000):start].strip()
+
+    def context_hash(deal: dict) -> str:
+        return sha256(earlier_dialogue(deal).encode()).hexdigest()
+
+    neg_deals = [d for d in deals if d.get("has_negotiation")]
     random.Random(42).shuffle(neg_deals)
+    # Prefer sections with actual prices without excluding verbal offers or walkaways.
+    neg_deals.sort(key=lambda d: min(3, len(d.get("money_mentions", []))), reverse=True)
 
     out_path = corpus_dir / "structured_sft.jsonl"
     scripts: dict[str, dict] = {}
@@ -352,8 +372,12 @@ def build_structured_writer_sft(
                 if truncated or (digest and digest != _transcript_hash(deal)):
                     stale.add(did)
                     continue
+                if obj.get("context_sha256") and obj["context_sha256"] != context_hash(deal):
+                    stale.add(did)
+                    continue
                 if obj.get("skip") is True:
-                    skipped.add(did)
+                    if obj.get("context_sha256") or not earlier_dialogue(deal):
+                        skipped.add(did)
                     continue
                 parsed = json.loads(obj["messages"][2]["content"])
                 _validate_script(parsed)
@@ -371,8 +395,11 @@ def build_structured_writer_sft(
         "from 5 to 16 shots. "
         "Preserve the authentic item, real history trivia, real verbal cadence, dry Vegas humor, and real haggle numbers, "
         "adapting cast names (Rick->Brick, Corey->Hoss, Chumlee->Chumbo, Old Man->Pops) and tightening each shot's dialogue to 10-20 crisp words. "
-        "Use the actual ending. If no single complete negotiation with an outcome can be recovered, "
-        'return {"skip":true}. Return ONLY valid JSON.'
+        "Transcripts can switch items, recap a visit, or break for commercials. Pick the first deal that "
+        "ends in the TARGET section with a sale, rejection or walkaway. Use EARLIER dialogue only to "
+        "recover that item's backstory, original ask and appraisal. Ignore other visits and any deal "
+        "already concluded before TARGET. Preserve real prices and the actual outcome. Never invent "
+        'a resolution. If none can be recovered, return {"skip":true}. Return ONLY valid JSON.'
     )
 
     schema_hint = (
@@ -396,7 +423,8 @@ def build_structured_writer_sft(
         did = deal["deal_id"]
         prompt = (
             f"Convert this real Pawn Stars deal transcript into our exact Infinite Pawn JSON schema:\n{schema_hint}\n\n"
-            f"REAL TRANSCRIPT ({deal['episode']}):\n{deal['transcript']}"
+            f"EARLIER dialogue (context only):\n{earlier_dialogue(deal)}\n\n"
+            f"TARGET (use the first deal concluded here):\n{deal['transcript']}"
         )
         payload = {
             "model": settings.llm_model,
@@ -412,7 +440,7 @@ def build_structured_writer_sft(
         else:
             payload["reasoning_effort"] = "none"
         try:
-            resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=180)
+            resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=360)
             resp.raise_for_status()
             choice = resp.json()["choices"][0]
             if choice.get("finish_reason") == "length":
@@ -422,7 +450,8 @@ def build_structured_writer_sft(
             s, e = raw.find("{"), raw.rfind("}")
             parsed = json.loads(raw[s : e + 1])
             if parsed.get("skip") is True:
-                return did, {"deal_id": did, "transcript_sha256": _transcript_hash(deal), "skip": True}
+                return did, {"deal_id": did, "transcript_sha256": _transcript_hash(deal),
+                             "context_sha256": context_hash(deal), "skip": True}
             _validate_script(parsed)
 
             item_name = str(parsed["item_name"]).strip()
@@ -432,6 +461,7 @@ def build_structured_writer_sft(
                 "deal_id": did,
                 "episode": deal["episode"],
                 "transcript_sha256": _transcript_hash(deal),
+                "context_sha256": context_hash(deal),
                 "messages": [
                     {
                         "role": "system",
