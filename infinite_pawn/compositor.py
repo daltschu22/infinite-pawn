@@ -665,7 +665,10 @@ class EpisodeCompositor:
                 transition = (cursor - BUMPER_FRAMES) / FPS
 
         # Keep the exact score transition for future remixes without individual cuts.
-        write_metadata(comp_dir / "timing.json", {"intro": bumper_dur, "transition": transition})
+        write_metadata(comp_dir / "timing.json", {
+            "intro": bumper_dur, "transition": transition,
+            "card_duration": 3.0 if fact_card_mp4 and transition is not None else 0.0,
+        })
 
         # 3. Concatenate bumper + all shots into assembled broadcast MP4
         concat_list = comp_dir / "concat.txt"
@@ -736,19 +739,36 @@ class EpisodeCompositor:
         ]
         body_label = "[body]"
         if beds:
-            for cue in beds:
-                args.extend(["-stream_loop", "-1", "-i", str(directory / f"{cue}.wav")])
-            bed_label = "[2:a]"
-            if len(beds) == 2:
-                # Start the new groove as the show returns from its mid-deal fact card.
+            # The dry assembly already contains the trivia guitar. The saved transition
+            # is the first frame after that card, measured from the end of the intro.
+            transition = edit.get("transition")
+            card_duration = edit.get("card_duration", 3.0 if script.history_facts else 0.0)
+            if transition is None:
+                # Legacy assemblies kept the cut files instead of the edit timings.
                 middle = max(2, len(script.shots) // 2)
                 cuts = [comp_dir / f"{shot.index:02d}_{shot.beat}.mp4" for shot in script.shots[:middle]]
                 card = comp_dir / "03b_fact_card.mp4"
-                if script.history_facts and card.is_file():
-                    cuts.append(card)
-                transition = edit.get("transition") or (
-                    sum(probe_duration(p) for p in cuts) if cuts and all(p.is_file() for p in cuts) else body / 2
-                )
+                card_duration = probe_duration(card) if script.history_facts and card.is_file() else 0.0
+                if cuts and all(p.is_file() for p in cuts):
+                    transition = sum(probe_duration(p) for p in cuts) + card_duration
+
+            has_card = transition is not None and 0 < card_duration < transition < body
+            tracks = beds * 2 if has_card and len(beds) == 1 else beds
+            for cue in tracks:
+                args.extend(["-stream_loop", "-1", "-i", str(directory / f"{cue}.wav")])
+            bed_label = "[2:a]"
+            if has_card:
+                before = transition - card_duration
+                fade = min(0.4, before, body - transition)
+                filters.extend([
+                    f"[2:a]{fmt},atrim=duration={before:.8f},afade=t=out:st={before - fade:.8f}:d={fade:.8f},"
+                    f"apad=pad_dur={card_duration:.8f}[first]",
+                    f"[3:a]{fmt},atrim=duration={body - transition:.8f},afade=t=in:d={fade:.8f}[second]",
+                    "[first][second]concat=n=2:v=0:a=1[beds]",
+                ])
+                bed_label = "[beds]"
+            elif len(beds) == 2:
+                transition = transition or body / 2
                 overlap = min(1.0, body / 4)
                 if not overlap <= transition <= body - overlap:
                     transition = body / 2

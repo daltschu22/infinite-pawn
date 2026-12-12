@@ -537,8 +537,11 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
             ],
             "temperature": 0.2,
             "max_tokens": 600,
-            "reasoning_effort": "none",
         }
+        if settings.llm_model == "spark":
+            payload.update(chat_template_kwargs={"enable_thinking": False}, response_format={"type": "json_object"})
+        else:
+            payload["reasoning_effort"] = "none"
         try:
             resp = requests.post(
                 f"{settings.llm_url}/chat/completions",

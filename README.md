@@ -95,7 +95,7 @@ infinite-pawn test-shot --speaker chumbo --line "Wait a second, this Apollo slid
 
 Customer and appraiser voice references ship with the producer. It rotates one-off guests through the least recently used matching speakers, saves each episode’s assignments, and reserves four voices for returning appraisers. The clips directory records which guest voiced each rendered shot. [Voice sources and credits](infinite_pawn/bible/guest_voices/CREDITS.md)
 
-The producer shuffles the walk-in beds, then crossfades to a different groove near the middle of the deal. It saves both choices so a retry uses the same music. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
+The producer shuffles the background tracks and saves both choices for each episode. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
 ### 4. Prepare and evaluate optional training runs
 

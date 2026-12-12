@@ -406,8 +406,11 @@ def build_structured_writer_sft(
             ],
             "temperature": 0.3,
             "max_tokens": 3600,
-            "reasoning_effort": "none",
         }
+        if settings.llm_model == "spark":
+            payload.update(chat_template_kwargs={"enable_thinking": False}, response_format={"type": "json_object"})
+        else:
+            payload["reasoning_effort"] = "none"
         try:
             resp = requests.post(f"{settings.llm_url}/chat/completions", headers=headers, json=payload, timeout=180)
             resp.raise_for_status()
