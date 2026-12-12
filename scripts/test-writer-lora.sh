@@ -10,17 +10,16 @@ set -euo pipefail
 BASE_MODEL="${WRITER_BASE_MODEL:-Qwen/Qwen3-14B}"
 RUN_NAME="${WRITER_RUN_NAME:-pawn_stars_writer_v1}"
 
+PYTHONPATH="$(cd "$(dirname "$0")/.." && pwd)${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+if [ "${PAWN_PRODUCER_LOCKED:-}" != 1 ]; then
+  DATA_DIR=$(python3 -c 'from infinite_pawn.config import Settings; print(Settings.from_env().data_dir)')
+  mkdir -p "$DATA_DIR"
+  exec 9>>"$DATA_DIR/producer.lock"
+  flock -n 9 || { echo "Spark is busy" >&2; exit 1; }
+fi
 if [ -n "${PAWN_SPARK_MODE_URL:-}" ]; then
-  echo "==> Ensuring Spark GPU is idle before loading Writer LoRA test..."
-  curl -fsS -X POST "${PAWN_SPARK_MODE_URL%/}/switch" \
-    -H "Content-Type: application/json" \
-    -d '{"target":"idle"}' >/dev/null || true
-  for _ in $(seq 1 20); do
-    if curl -fsS "${PAWN_SPARK_MODE_URL%/}/status" | grep -q '"working":false'; then
-      break
-    fi
-    sleep 2
-  done
+  python3 -c 'import os; from infinite_pawn.spark_mode import SparkModeClient; SparkModeClient(os.environ["PAWN_SPARK_MODE_URL"]).switch_to("idle")'
 fi
 
 run_remote() {
@@ -59,12 +58,13 @@ sys_msg = (
     "Return ONLY valid episode JSON."
 )
 prompts = [
-    'Invent a brand-new, historically interesting or quirky item in the broad category "vintage engineering gadget, scientific instrument, or mechanical curiosity" and write a complete INFINITE PAWN episode using archetype "classic_expert" where the customer closes the deal. Keep every shot to 14-24 natural spoken words.',
-    'Invent a brand-new, historically interesting or quirky item in the broad category "classic Hollywood prop, Las Vegas memorabilia, or retro pop-culture collectible" and write a complete INFINITE PAWN episode using archetype "instant_fake_pass" where the customer walks out with no deal. Keep every shot to 14-24 natural spoken words.',
-    'Write a complete INFINITE PAWN episode using archetype "chumbo_solo_chaos" for viewer walk-in item: "1977 Atari Arcade Cabinet Prototype With Hand-Drawn Circuit Notes" (exact asking price \$18,000). Keep every shot to 14-24 natural spoken words.',
+    'Invent a brand-new, historically interesting or quirky item in the broad category "vintage engineering gadget, scientific instrument, or mechanical curiosity" and write a complete INFINITE PAWN episode using archetype "classic_expert" where the customer closes the deal. Keep every shot to 10-20 crisp spoken words.',
+    'Invent a brand-new, historically interesting or quirky item in the broad category "classic Hollywood prop, Las Vegas memorabilia, or retro pop-culture collectible" and write a complete INFINITE PAWN episode using archetype "instant_fake_pass" where the customer walks out with no deal. Keep every shot to 10-20 crisp spoken words.',
+    'Write a complete INFINITE PAWN episode using archetype "chumbo_solo_chaos" for viewer walk-in item: "1977 Atari Arcade Cabinet Prototype With Hand-Drawn Circuit Notes" (exact asking price \$18,000). Keep every shot to 10-20 crisp spoken words.',
 ]
 
 for idx, up in enumerate(prompts, start=1):
+    torch.manual_seed(42 + idx)
     text = tok.apply_chat_template(
         [{"role": "system", "content": sys_msg}, {"role": "user", "content": up}],
         tokenize=False,
@@ -73,7 +73,7 @@ for idx, up in enumerate(prompts, start=1):
     )
     inputs = tok(text, return_tensors="pt").to(model.device)
     with torch.no_grad():
-        out = model.generate(**inputs, max_new_tokens=1200, temperature=0.8, top_p=0.9, do_sample=True)
+        out = model.generate(**inputs, max_new_tokens=3600, temperature=0.8, top_p=0.9, do_sample=True)
     gen = tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
     print(f"\n================ SAMPLE {idx} ================")
     s, e = gen.find("{"), gen.rfind("}")

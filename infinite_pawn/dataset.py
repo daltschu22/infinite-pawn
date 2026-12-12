@@ -6,6 +6,8 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 import json
+from itertools import islice
+from hashlib import sha256
 import logging
 from pathlib import Path
 import re
@@ -16,6 +18,7 @@ from PIL import Image, ImageChops, ImageStat
 import requests
 
 from .config import Settings
+from .training_data import episode_key, is_validation, round_robin
 
 
 log = logging.getLogger(__name__)
@@ -147,6 +150,7 @@ def detect_scene_cuts(video_path: Path, threshold: float = 0.28) -> tuple[float,
         text=True,
         check=False,
     )
+    proc.check_returncode()
     cuts = [0.0]
     for m in SCENE_PTS_RE.finditer(proc.stderr):
         cuts.append(float(m.group(1)))
@@ -264,6 +268,10 @@ def extract_training_dataset(
     if not all_episodes:
         raise FileNotFoundError(f"No video episodes found under {source_dir}")
 
+    if (output_dir / "dataset.json").exists():
+        raise FileExistsError(f"Dataset already exists in {output_dir}. Use a new --name to keep reviewed clips.")
+    if max_clips < 1:
+        raise ValueError("max_clips must be positive")
     episodes = _sample_episodes(all_episodes, max_episodes)
     log.info("Sampling %d of %d total episodes with %d parallel workers", len(episodes), len(all_episodes), workers)
 
@@ -273,8 +281,26 @@ def extract_training_dataset(
     frames_dir.mkdir(parents=True, exist_ok=True)
 
     candidates: list[dict[str, Any]] = []
+    # Full-library scene detection is the expensive CPU stage. Reuse only unchanged scans.
+    scan_dir = output_dir.parent / ".shot-scans"
+    scan_dir.mkdir(exist_ok=True)
+
+    def scan(ep: Path) -> list[dict[str, Any]]:
+        stat = ep.stat()
+        key = (1, str(ep.resolve()), stat.st_size, stat.st_mtime_ns, clip_seconds, scene_threshold)
+        cache = scan_dir / (sha256(repr(key).encode()).hexdigest() + ".json")
+        if cache.is_file():
+            try:
+                return [dict(c, episode=ep) for c in json.loads(cache.read_text(encoding="utf-8"))]
+            except json.JSONDecodeError:
+                log.warning("Rescanning %s after incomplete cache write", ep.name)
+        shots = _scan_one_episode(ep, clip_seconds, scene_threshold)
+        if shots:
+            cache.write_text(json.dumps(shots, default=str), encoding="utf-8")
+        return shots
+
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futs = [pool.submit(_scan_one_episode, ep, clip_seconds, scene_threshold) for ep in episodes]
+        futs = [pool.submit(scan, ep) for ep in episodes]
         for fut in as_completed(futs):
             try:
                 candidates.extend(fut.result())
@@ -284,29 +310,10 @@ def extract_training_dataset(
     if not candidates:
         raise RuntimeError("No clean unbroken dialogue shots found; try lowering scene_threshold")
 
-    buckets: dict[str, list[dict[str, Any]]] = {}
-    for cand in candidates:
-        buckets.setdefault(cand["speaker"], []).append(cand)
-    for items in buckets.values():
-        # Prefer natural 6-8s live-action talking shots (avoid static 10s+ trivia cards)
-        items.sort(key=lambda c: (abs(c["shot_length"] - 6.8), c["episode"].name, c["start"]))
-
-    selected: list[dict[str, Any]] = []
-    order = ["rick", "chumlee", "guest", "corey", "old_man"]
-    idx_map = {k: 0 for k in buckets}
-    while len(selected) < max_clips:
-        progressed = False
-        for sp in order + [k for k in buckets if k not in order]:
-            items = buckets.get(sp) or []
-            i = idx_map.get(sp, 0)
-            if i < len(items):
-                selected.append(items[i])
-                idx_map[sp] = i + 1
-                progressed = True
-                if len(selected) >= max_clips:
-                    break
-        if not progressed:
-            break
+    # Speaker tags are often missing. Cover the library before repeating the same episodes.
+    candidates.sort(key=lambda c: (abs(c["shot_length"] - 6.8), str(c["episode"]), c["start"]))
+    by_speaker = round_robin(candidates, lambda c: c["speaker"])
+    selected = list(islice(round_robin(by_speaker, lambda c: episode_key(c["episode"].name)), max_clips))
 
     log.info(
         "Selected %d clean unbroken %.1fs clips from %d candidates (distribution: %s)",
@@ -355,46 +362,19 @@ def extract_training_dataset(
             ],
             check=True,
         )
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-y",
-                "-ss",
-                f"{clip_seconds / 2.0:.2f}",
-                "-i",
-                str(clip_path),
-                "-vframes",
-                "1",
-                "-q:v",
-                "2",
-                str(frame_path),
-            ],
-            check=True,
-        )
-        # Check inter-frame motion between t=1.0s and t=4.2s to auto-reject static History trivia cards & frozen graphics
-        f_early = frames_dir / f"{idx:03d}_a.jpg"
-        f_late = frames_dir / f"{idx:03d}_b.jpg"
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", "1.0", "-i", str(clip_path), "-vframes", "1", "-q:v", "4", str(f_early)],
-            check=True,
-        )
-        subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(2.0, clip_seconds - 1.2):.2f}", "-i", str(clip_path), "-vframes", "1", "-q:v", "4", str(f_late)],
-            check=True,
-        )
-        motion_score = 10.0
-        try:
-            im_a = Image.open(f_early).convert("L").resize((160, 90))
-            im_b = Image.open(f_late).convert("L").resize((160, 90))
-            # Compare center 60% crop where trivia cards sit motionless
-            crop_box = (32, 18, 128, 72)
-            diff = ImageChops.difference(im_a.crop(crop_box), im_b.crop(crop_box))
-            motion_score = float(ImageStat.Stat(diff).mean[0])
-        finally:
-            f_early.unlink(missing_ok=True)
-            f_late.unlink(missing_ok=True)
+        # Decode once for motion screening and a temporal contact sheet. A single middle
+        # frame misses lower thirds and cutaways that appear partway through a shot.
+        images = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", str(clip_path), "-an",
+            "-vf", f"fps={3/clip_seconds:.8f},scale=512:288", "-frames:v", "3",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+        ])
+        sheet = Image.frombytes("RGB", (512, 3 * 288), images)
+        sheet.save(frame_path, quality=90)
+        early = sheet.crop((0, 0, 512, 288)).convert("L").resize((160, 90))
+        late = sheet.crop((0, 576, 512, 864)).convert("L").resize((160, 90))
+        diff = ImageChops.difference(early, late).crop((32, 18, 128, 72))
+        motion_score = float(ImageStat.Stat(diff).mean[0])
 
         sp_label = {
             "rick": "Rick Harrison",
@@ -412,6 +392,7 @@ def extract_training_dataset(
             "file": f"media/{clip_name}",
             "frame": f"frames/{idx:03d}.jpg",
             "kind": "video",
+            "preview_frames": 3,
             "seconds": clip_seconds,
             "speaker": item["speaker"],
             "dialogue": item["dialogue"],
@@ -443,18 +424,45 @@ def extract_training_dataset(
     return manifest
 
 
+def video_partitions(manifest: dict[str, Any]) -> tuple[list[dict], list[dict], int]:
+    train, validation = [], []
+    pending = 0
+    seen = set()
+    for item in manifest["items"]:
+        if item.get("keep") is False:
+            continue
+        if (item.get("keep") is not True or item.get("captioned_by_vlm") is not True
+                or not str(item.get("caption") or "").strip()):
+            pending += 1
+            continue
+        if item.get("shot_type") in {"static_card", "broll"}:
+            continue
+        source = item["source_episode"]
+        key = (episode_key(source), item["source_start"])
+        if key in seen:
+            continue
+        seen.add(key)
+        (validation if is_validation(source) else train).append(item)
+    return train, validation, pending
+
+
 def _write_musubi_files(output_dir: Path, manifest: dict[str, Any], remote_root: str | None = None) -> None:
     """Write dataset.json, metadata.jsonl, videos.jsonl, and dataset.toml (excluding rejected B-roll/graphics)."""
     base = remote_root.rstrip("/") if remote_root else str(output_dir.resolve())
-    rows = []
-    for item in manifest["items"]:
-        if not item.get("keep", True):
-            continue
-        rows.append({"video_path": f"{base}/{item['file']}", "caption": item["caption"]})
-    jsonl = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    train, validation, _ = video_partitions(manifest)
+
+    def metadata(items: list[dict]) -> str:
+        rows = ({"video_path": f"{base}/{item['file']}", "caption": item["caption"]} for item in items)
+        return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+    jsonl = metadata(train)
+    if not remote_root:
+        (output_dir / "validation.jsonl").write_text(metadata(validation), encoding="utf-8")
     (output_dir / "metadata.jsonl").write_text(jsonl, encoding="utf-8")
     (output_dir / "videos.jsonl").write_text(jsonl, encoding="utf-8")
-    (output_dir / "dataset.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    temp = output_dir / "dataset.json.tmp"
+    temp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    temp.replace(output_dir / "dataset.json")
 
     w, h = int(manifest.get("width", 928)), int(manifest.get("height", 512))
     toml = "\n".join(
@@ -470,7 +478,7 @@ def _write_musubi_files(output_dir: Path, manifest: dict[str, Any], remote_root:
             f'cache_directory = "{base}/cache/video"',
             "target_frames = [124]",
             'frame_extraction = "uniform"',
-            "frame_sample = 2",
+            "frame_sample = 1",
             "",
         ]
     )
@@ -494,6 +502,7 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
         if not item.get("captioned_by_vlm") and item.get("keep") is not False and (dataset_dir / item["frame"]).is_file()
     ]
     if not todo:
+        _write_musubi_files(dataset_dir, manifest)
         return manifest
 
     lock = threading.Lock()
@@ -503,10 +512,11 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
         nonlocal done_count
         frame_path = dataset_dir / item["frame"]
         b64 = base64.b64encode(frame_path.read_bytes()).decode("ascii")
-        dialogue = item.get("dialogue", "")
-
+        preview = ("Three frames from a single video, top to bottom in time. Check ALL three. "
+                   "Reject scene changes or graphics in any frame. Describe motion only where visible."
+                   if item.get("preview_frames") == 3 else "A single frame from a video.")
         prompt = (
-            "Inspect this single frame from a real Pawn Stars broadcast clip and return ONLY JSON:\n"
+            f"{preview} Return ONLY JSON:\n"
             "{\n"
             '  "keep": true/false (STRICTLY FALSE if ANY TV text graphic, lower-third name chyron, gold price banner like "$1,000"/"now $500", trivia box, or clipboard overlay appears anywhere in the frame; FALSE if historical B-roll, illustration, archival/black-and-white footage, hands-only closeup, desert shooting range, barbershop, or auto/hardware restoration shop; TRUE ONLY if a clean, graphic-free real person is clearly visible inside the Gold & Silver Pawn Shop counter/backroom, confessional room, or Vegas pawn shop parking lot),\n'
             '  "shot_type": "counter" | "confessional" | "parking_lot" | "broll" | "other",\n'
@@ -537,20 +547,29 @@ def caption_dataset_with_vlm(dataset_dir: Path, settings: Settings, *, workers: 
                 timeout=120,
             )
             resp.raise_for_status()
-            raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
+            choice = resp.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise ValueError("Truncated caption response")
+            raw = (choice["message"].get("content") or "").strip()
             raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
             start, end = raw.find("{"), raw.rfind("}")
             parsed = json.loads(raw[start : end + 1])
-            keep = bool(parsed.get("keep", True))
-            shot_type = str(parsed.get("shot_type", "other"))
-            cap = str(parsed.get("caption", "")).strip()
+            keep = parsed.get("keep")
+            shot_type = parsed.get("shot_type")
+            cap = parsed.get("caption") or ""
+            if not isinstance(keep, bool) or not isinstance(cap, str):
+                raise ValueError("Expected a boolean keep decision and text caption")
+            cap = cap.strip()
+            if keep and (not cap or shot_type not in {"counter", "confessional", "parking_lot", "other"}):
+                raise ValueError("Missing caption or unsupported shot type")
             if cap:
                 cap = re.sub(rf"^{re.escape(trigger)}\s*,\s*", "", cap, flags=re.I).strip()
+                if not cap:
+                    raise ValueError("Empty caption")
                 if not cap.endswith("."):
                     cap += "."
                 cap = (
-                    f"{trigger}, candid 2010s cable reality TV broadcast footage, subtle handheld ENG camera motion. "
-                    f"{cap} Speaking naturally on camera with realistic gestures and expressions."
+                    f"{trigger}, candid 2010s cable reality TV broadcast footage. {cap}"
                 )
             with lock:
                 item["keep"] = keep

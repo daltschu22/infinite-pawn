@@ -2,18 +2,59 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from hashlib import sha256
 import json
+import re
 import logging
 from pathlib import Path
 import shlex
 import subprocess
 
 from .config import Settings
-from .dataset import _write_musubi_files
+from .dataset import _write_musubi_files, video_partitions
+from .media_checks import file_hash, picture_frames, streams
+from .training_data import episode_key
 from .spark_mode import SparkModeClient
 
 
 log = logging.getLogger(__name__)
+
+
+def plan_lora(dataset_dir: Path, *, size: str, frame_sample: int, steps: int | None,
+              passes: int | None) -> tuple[dict, dict]:
+    """CPU-only preflight. Return the exact training manifest and a cost/coverage report."""
+    manifest = json.loads((dataset_dir / "dataset.json").read_text(encoding="utf-8"))
+    train, validation, pending = video_partitions(manifest)
+    if frame_sample < 1 or (steps is not None and steps < 1) or (passes is not None and passes < 1):
+        raise ValueError("Use positive steps, passes and frame sample")
+    examples = len(train) * frame_sample
+    budget = examples * passes if passes is not None else (steps or 400)
+    hashes = set()
+    for item in train + validation:
+        path = Path(item["file"])
+        if path.parent != Path("media") or path.suffix != ".mp4":
+            raise ValueError(f"Unexpected clip path {path}")
+        clip = dataset_dir / path
+        video, _ = streams(clip)
+        if video["avg_frame_rate"] != "24/1" or picture_frames(video) < 124:
+            raise ValueError(f"{clip} needs at least 124 frames at 24 fps")
+        digest = file_hash(clip)
+        if digest in hashes:
+            raise ValueError(f"Duplicate clip content at {clip}. Review before training.")
+        hashes.add(digest)
+        item["sha256"] = digest
+    report = {
+        "candidates": len(manifest["items"]), "pending_review": pending,
+        "train_clips": len(train), "validation_clips": len(validation),
+        "train_episodes": len({episode_key(i["source_episode"]) for i in train}),
+        "validation_episodes": len({episode_key(i["source_episode"]) for i in validation}),
+        "train_shot_types": dict(Counter(i.get("shot_type") for i in train)),
+        "train_minutes": round(len(train) * 124 / 24 / 60, 2),
+        "size": size, "steps": budget, "approx_passes": round(budget / examples, 2) if examples else None,
+        "estimated_training_hours": round(budget * (113.3 if size == "standard" else 63) / 3600, 1),
+    }
+    return dict(manifest, items=train), report
 
 
 def sync_and_train_lora(
@@ -24,7 +65,8 @@ def sync_and_train_lora(
     name: str = "Pawn Stars Broadcast",
     trigger: str = "pawnstars_tv",
     kind: str = "look",
-    steps: int = 400,
+    steps: int | None = None,
+    passes: int | None = None,
     rank: int = 16,
     lr: float = 1e-4,
     size: str = "small",
@@ -34,47 +76,56 @@ def sync_and_train_lora(
     frame_sample: int = 1,
 ) -> Path:
     """Sync prepared dataset to Spark Studio and run musubi-tuner MiniMax H3 LoRA training."""
-    manifest_path = local_dataset_dir / "dataset.json"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(f"Dataset manifest missing: {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", lora_id):
+        raise ValueError("Use a simple LoRA ID with letters, digits, dash or underscore")
+    manifest, report = plan_lora(local_dataset_dir, size=size, steps=steps, passes=passes, frame_sample=frame_sample)
+    log.info("Training plan: %s", report)
+    if report["pending_review"] or not manifest["items"]:
+        raise ValueError("Missing reviewed clips. Finish caption-dataset before training.")
+    if trigger != manifest["trigger"]:
+        raise ValueError("Training trigger must match the dataset")
+    steps = report["steps"]
     studio_home = "/var/lib/imagination-studio/projects"
     remote_dataset_dir = f"{studio_home}/train/{lora_id}"
 
-    # Rewrite dataset.toml and videos.jsonl with the target paths on Spark before syncing
+    # Studio reuses both cached latents and the latest checkpoint by directory.
+    # Bind runs to the exact approved bytes, captions and training configuration.
+    config = [manifest, size, rank, lr, video_only, frame_sample, kind, steps, save_every]
+    fingerprint = sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     staged_dir = local_dataset_dir / ".spark_stage"
     staged_dir.mkdir(parents=True, exist_ok=True)
     _write_musubi_files(staged_dir, manifest, remote_root=remote_dataset_dir)
-
     ssh = settings.spark_ssh.strip()
-    if ssh:
-        log.info("Syncing dataset (%d clips) to %s:%s", len(manifest["items"]), ssh, remote_dataset_dir)
-        subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", ssh, f"mkdir -p {shlex.quote(remote_dataset_dir + '/media')}"],
-            check=True,
-        )
-        subprocess.run(
-            [
-                "rsync",
-                "-az",
-                "--info=progress2",
-                f"{local_dataset_dir / 'media'}/",
-                f"{ssh}:{remote_dataset_dir}/media/",
-            ],
-            check=True,
-        )
-        for fname in ("dataset.json", "metadata.jsonl", "videos.jsonl", "dataset.toml"):
-            subprocess.run(
-                ["scp", "-q", "-o", "BatchMode=yes", str(staged_dir / fname), f"{ssh}:{remote_dataset_dir}/{fname}"],
-                check=True,
-            )
-    else:
-        target = Path(remote_dataset_dir)
-        (target / "media").mkdir(parents=True, exist_ok=True)
-        subprocess.run(["rsync", "-a", f"{local_dataset_dir / 'media'}/", f"{target / 'media'}/"], check=True)
-        for fname in ("dataset.json", "metadata.jsonl", "videos.jsonl", "dataset.toml"):
-            (target / fname).write_text((staged_dir / fname).read_text(encoding="utf-8"), encoding="utf-8")
+    shell = ["ssh", "-o", "BatchMode=yes", ssh, "bash", "-s"] if ssh else ["bash", "-s"]
+    check_run = f"""
+set -eu
+folder={shlex.quote(remote_dataset_dir)}
+marker="$folder/training.sha256"
+if [ -e "{studio_home}/loras/{lora_id}.safetensors" ]; then
+    echo "A finished LoRA already exists. Use a fresh name." >&2
+    exit 1
+fi
+if [ "{int(resume)}" = 1 ]; then
+    if [ ! -f "$marker" ] || [ "$(cat "$marker")" != "{fingerprint}" ]; then
+        echo "Cannot resume with different or unknown training inputs. Use a fresh name." >&2
+        exit 1
+    fi
+else
+    mkdir -p "$(dirname "$folder")"
+    mkdir "$folder" || {{ echo "Existing dataset. Use --resume or a fresh name." >&2; exit 1; }}
+    echo "{fingerprint}" > "$marker"
+fi
+mkdir -p "$folder/media"
+"""
+    subprocess.run(shell, input=check_run, text=True, check=True)
+    target = f"{ssh}:{remote_dataset_dir}" if ssh else remote_dataset_dir
+    selected = "".join(item["file"] + "\n" for item in manifest["items"])
+    subprocess.run(
+        ["rsync", "-ac", "--files-from=-", f"{local_dataset_dir}/", f"{target}/"],
+        input=selected, text=True, check=True,
+    )
+    metadata = [str(staged_dir / f) for f in ("dataset.json", "metadata.jsonl", "videos.jsonl", "dataset.toml")]
+    subprocess.run(["rsync", "-a", *metadata, f"{target}/"], check=True)
 
     if settings.spark_mode_url and settings.spark_auto_switch:
         log.info("Switching Spark to idle mode before musubi-tuner LoRA training for full GPU memory headroom")

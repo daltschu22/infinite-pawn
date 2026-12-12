@@ -18,6 +18,7 @@ from .dataset import (
     extract_training_dataset,
     extract_voice_and_frame_refs,
     verify_cast_refs_with_vlm,
+    video_partitions,
 )
 from .db import Store
 from .media_library import archive_episode
@@ -27,7 +28,7 @@ from .script_corpus import build_structured_writer_sft, extract_script_corpus
 from .server import create_app
 from .studio_jobs import StudioQueue, producer_lock
 from .studio_server import create_studio_app
-from .trainer import sync_and_train_lora
+from .trainer import plan_lora, sync_and_train_lora
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -124,7 +125,10 @@ def main(argv: list[str] | None = None) -> int:
     p_train = sub.add_parser("train-lora", help="Sync dataset to DGX Spark and train a MiniMax H3 t2va LoRA via musubi-tuner.")
     p_train.add_argument("--name", default="pawn_stars_v1", help="Dataset/LoRA ID.")
     p_train.add_argument("--trigger", default="pawnstars_tv")
-    p_train.add_argument("--steps", type=int, default=400)
+    budget = p_train.add_mutually_exclusive_group()
+    budget.add_argument("--steps", type=int, help="Optimizer steps (default 400).")
+    budget.add_argument("--passes", type=int, help="Compute steps from reviewed training windows at batch size one.")
+    p_train.add_argument("--plan", action="store_true", help="Check local files and estimate cost without using Spark.")
     p_train.add_argument("--rank", type=int, default=16)
     p_train.add_argument("--size", choices=("small", "standard"), default="small")
     p_train.add_argument("--save-every", type=int, default=100)
@@ -135,8 +139,10 @@ def main(argv: list[str] | None = None) -> int:
     p_escr = sub.add_parser("extract-scripts", help="Extract complete Closed-Caption scripts and real deal segments from every episode.")
     p_escr.add_argument("source_dir", help="Folder containing source MKV/MP4 episodes.")
     p_escr.add_argument("--workers", type=int, default=8, help="Parallel subtitle extraction workers.")
+    p_escr.add_argument("--reuse", action="store_true", help="Reuse captioned episodes by filename, season and modification time.")
 
     p_bsft = sub.add_parser("build-writer-sft", help="Distill extracted real deals into structured JSON + dialogue SFT dataset for LLM LoRA training.")
+    p_bsft.add_argument("--prepare-only", action="store_true", help="Rebuild splits from cached scripts without calling a model.")
     p_bsft.add_argument("--max-deals", type=int, default=250, help="Max real deals to distill into structured JSON SFT pairs.")
     p_bsft.add_argument("--workers", type=int, default=6, help="Concurrent vLLM distillation requests.")
 
@@ -145,6 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     p_twr.add_argument("--run-name", default="pawn_stars_writer_v1")
     p_twr.add_argument("--epochs", type=int, default=3)
     p_twr.add_argument("--rank", type=int, default=32)
+
+    for cmd in (p_escr, p_bsft, p_twr):
+        cmd.add_argument("--corpus-dir", type=Path, help="Use a separate corpus without replacing live writer examples.")
 
     p_tstwr = sub.add_parser("test-writer", help="Run 3 unseen open-ended prompts against the trained Pawn Stars Writer LoRA on Spark.")
     p_tstwr.add_argument("--base-model", default="Qwen/Qwen3-14B")
@@ -160,7 +169,21 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     settings = Settings.from_env()
-    if args.cmd in {"write", "render", "produce", "studio-work", "gen-music"}:
+    if args.cmd == "train-lora" and args.plan:
+        _, report = plan_lora(settings.data_dir / "datasets" / args.name, size=args.size,
+                              frame_sample=args.frame_sample, steps=args.steps, passes=args.passes)
+        print(json.dumps(report, indent=2))
+        return 0
+    if args.cmd == "build-writer-sft" and args.prepare_only:
+        result = build_structured_writer_sft(args.corpus_dir or settings.data_dir / "script_corpus", settings,
+                                             prepare_only=True, max_deals=args.max_deals)
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.cmd in {
+        "write", "render", "produce", "studio-work", "gen-music", "init-bible", "caption-dataset",
+        "verify-refs", "clean-refs", "shootout", "test-shot", "train-lora", "build-writer-sft",
+        "train-writer", "test-writer",
+    }:
         settings.ensure_dirs()
         if args.cmd == "studio-work" and StudioQueue(settings.db_path).pending() is None:
             return 0
@@ -168,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             if not acquired:
                 if args.cmd == "studio-work":
                     return 0
-                print("Another producer is using Spark. Queue a batch in Studio.", file=sys.stderr)
+                print("Spark is busy with another job. Wait for it to finish before starting this command.", file=sys.stderr)
                 return 1
             return _run(args, settings)
     return _run(args, settings)
@@ -292,10 +315,10 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
             producer.spark_mode.switch_to(settings.spark_llm_mode)
         ds_dir = settings.data_dir / "datasets" / args.name
         manifest = caption_dataset_with_vlm(ds_dir, settings)
-        done = sum(1 for it in manifest["items"] if it.get("captioned_by_vlm"))
-        kept = sum(1 for it in manifest["items"] if it.get("keep", True))
-        print(json.dumps({"dataset_dir": str(ds_dir), "captioned": done, "kept": kept, "total": len(manifest["items"])}, indent=2))
-        return 0
+        train, validation, pending = video_partitions(manifest)
+        print(json.dumps({"dataset_dir": str(ds_dir), "train_clips": len(train), "validation_clips": len(validation),
+                          "pending_review": pending, "total": len(manifest["items"])}, indent=2))
+        return int(bool(pending) or not train)
 
     if args.cmd == "extract-refs":
         refs_dir = settings.bible_assets_dir
@@ -478,6 +501,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
             name=f"Infinite Pawn ({args.name})",
             trigger=args.trigger,
             steps=args.steps,
+            passes=args.passes,
             rank=args.rank,
             size=args.size,
             save_every=args.save_every,
@@ -489,8 +513,8 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         return 0
 
     if args.cmd == "extract-scripts":
-        corpus_dir = settings.data_dir / "script_corpus"
-        stats = extract_script_corpus(Path(args.source_dir), corpus_dir, workers=args.workers)
+        corpus_dir = args.corpus_dir or settings.data_dir / "script_corpus"
+        stats = extract_script_corpus(Path(args.source_dir), corpus_dir, workers=args.workers, reuse=args.reuse)
         print(json.dumps(stats, indent=2))
         return 0
 
@@ -498,7 +522,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         producer = EndlessProducer(settings, bible, store)
         if producer.spark_mode.configured and settings.spark_auto_switch:
             producer.spark_mode.switch_to(settings.spark_llm_mode)
-        corpus_dir = settings.data_dir / "script_corpus"
+        corpus_dir = args.corpus_dir or settings.data_dir / "script_corpus"
         res = build_structured_writer_sft(corpus_dir, settings, max_deals=args.max_deals, workers=args.workers)
         print(json.dumps(res, indent=2))
         return 0
@@ -507,18 +531,14 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         import os as _os
         import subprocess as _sp
 
-        sft_path = settings.data_dir / "script_corpus" / "writer_sft.jsonl"
-        if not sft_path.is_file():
-            sft_path = settings.data_dir / "script_corpus" / "dialogue_sft.jsonl"
-        if not sft_path.is_file():
-            print("Run `infinite-pawn extract-scripts` (and optionally `build-writer-sft`) first.", file=sys.stderr)
-            return 1
+        corpus_dir = args.corpus_dir or settings.data_dir / "script_corpus"
+        sft_path = corpus_dir / "writer_sft.jsonl"
         script_path = Path(__file__).resolve().parent.parent / "scripts" / "train-writer-lora.sh"
         env = dict(_os.environ)
         if settings.spark_ssh:
             env["PAWN_SPARK_SSH"] = settings.spark_ssh
-        if settings.spark_mode_url:
-            env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url
+        env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url if settings.spark_auto_switch else ""
+        env["PAWN_PRODUCER_LOCKED"] = "1"
         env["WRITER_BASE_MODEL"] = args.base_model
         env["WRITER_RUN_NAME"] = args.run_name
         env["WRITER_EPOCHS"] = str(args.epochs)
@@ -534,8 +554,8 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         env = dict(_os.environ)
         if settings.spark_ssh:
             env["PAWN_SPARK_SSH"] = settings.spark_ssh
-        if settings.spark_mode_url:
-            env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url
+        env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url if settings.spark_auto_switch else ""
+        env["PAWN_PRODUCER_LOCKED"] = "1"
         env["WRITER_BASE_MODEL"] = args.base_model
         env["WRITER_RUN_NAME"] = args.run_name
         _sp.run(["bash", str(script_path)], env=env, check=True)

@@ -97,24 +97,48 @@ Customer and appraiser voice references ship with the producer. It rotates one-o
 
 The producer shuffles the walk-in beds, then crossfades to a different groove near the middle of the deal. It saves both choices so a retry uses the same music. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
-### 4. Train a Custom MiniMax H3 Joint Video+Audio (`t2va`) LoRA (Optional, Recommended)
+### 4. Prepare and evaluate optional training runs
+
+Use a new dataset or run name for each experiment. The CLI serializes GPU work with the producer. Local extraction, video planning and writer preparation can run during a render. Video and writer preparation both reserve entire source episodes for validation using the same stable hash. Adding a season keeps earlier episodes on their original side of the split.
+
+#### Video
 
 ```bash
-# 1. Parallel-slice clean unbroken 5.4s (124f @ 24fps) live-action clips (auto-rejects static trivia cards)
-infinite-pawn extract-dataset "/path/to/Pawn Stars" --name pawn_stars_v1 --max-clips 80 --max-episodes 20 --workers 6
+# CPU. Scan all episodes and choose up to 1,400 candidates across episodes and speakers.
+infinite-pawn extract-dataset "/path/to/episodes" --name look_v3 --max-episodes 0 --max-clips 1400 --workers 2
 
-# 2. Run Qwen4 Vision QA filter (drops B-roll/graphics) & write detailed t2va training captions
-infinite-pawn caption-dataset --name pawn_stars_v1
+# GPU. Review three frames per clip. Repeat if any reviews are pending.
+infinite-pawn caption-dataset --name look_v3
 
-# 3. Sync dataset to Spark local NVMe and train LoRA via musubi-tuner
-infinite-pawn train-lora --name pawn_stars_v1 --steps 400 --rank 16 --size small
+# CPU. Check the clips and estimate the training budget before launching.
+infinite-pawn train-lora --name look_v3 --size standard --passes 2 --plan
+
+# GPU. Run after reviewing the plan and local validation.jsonl.
+infinite-pawn train-lora --name look_v3 --size standard --passes 2 --rank 16 --save-every 100
 ```
 
-Once trained, enable it in `.env`:
-```env
-PAWN_VIDEO_LORA=/var/lib/imagination-studio/projects/loras/pawn_stars_v1.safetensors:0.85
-PAWN_LORA_TRIGGER=pawnstars_tv
+One 124-frame window at 24 fps contributes about 5.17 seconds of footage. The default training loss is video only. The source audio contains background music. Only reviewed training clips are synced. Use the held-out footage for visual comparisons across checkpoints with the same evaluation inputs. Check motion, scene continuity and any stray graphics before selecting a model.
+
+The time estimate uses 113.3 seconds per standard step from a prior run and 63 seconds per small step from the trainer's estimate. Actual time depends on the machine, caching and settings. Use `--steps` to set a fixed budget instead of `--passes`. Interrupted runs can use `--resume` with matching training inputs and settings. A finished adapter stays intact. Set `PAWN_VIDEO_LORA` to the selected adapter path and strength and `PAWN_LORA_TRIGGER` to the dataset trigger only after evaluation.
+
+#### Writer
+
+```bash
+# CPU. Stage under a separate directory to preserve the examples used by the live writer.
+infinite-pawn extract-scripts "/path/to/episodes" --corpus-dir data/training-next --reuse --workers 2
+
+# GPU. Add structured scripts from full transcripts, up to the target including cached rows.
+infinite-pawn build-writer-sft --corpus-dir data/training-next --max-deals 350
+
+# CPU. Rebuild splits from existing structured scripts without calling the writer.
+infinite-pawn build-writer-sft --corpus-dir data/training-next --prepare-only
+
+# GPU. Train and compare the saved adapter on repeatable prompts.
+infinite-pawn train-writer --corpus-dir data/training-next --run-name writer_v2
+infinite-pawn test-writer --run-name writer_v2
 ```
+
+`--reuse` matches previously captioned episodes by name, season and modification time. Omit it after changes to subtitle parsing. A transcript that previously exceeded the 3,200-character limit needs a new structured example. If the model identifies an incomplete deal, it can skip it. The writer mixes structured scripts with about 35% dialogue continuations and trains on assistant completions. It evaluates once per epoch and saves the adapter with the lowest validation loss. Compare complete deals, negotiation amounts and variety before changing the live writer. Training leaves production model selection unchanged.
 
 ### 5. Run the 24/7 TV Channel & Endless Producer
 
