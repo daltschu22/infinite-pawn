@@ -334,6 +334,53 @@ ITEM_CATEGORIES = [
 ]
 
 
+# These are possible sources of tension, independent of who buys, who visits
+# and what the object turns out to be worth.
+_COMEDY_ANGLES = {
+    "provenance": "A routine question about where it came from uncovers an increasingly wild chain of events.",
+    "stakes": "The seller has an oddly specific, deeply personal reason this deal has to happen today.",
+    "upkeep": "An absurd inconvenience of owning the thing comes out when the buyer asks a practical question.",
+    "expertise": "Someone knows a startling amount about one tiny detail. Let us find out why.",
+    "use": "The owner's everyday use for the object would make a collector wince.",
+    "terms": "The two sides can see eye to eye on money and still get hung up on one ridiculous detail.",
+}
+
+
+# The offline writer only has two customer asides to work with. These lines
+# never go into the model's prompt or its transcript examples.
+_FALLBACK_ASIDES = {
+    "provenance": (
+        "I bought it at a yard sale. I knew it looked familiar, but we were two towns over.",
+        "Turns out my wife rented a table out there specifically so I wouldn't buy it back.",
+    ),
+    "stakes": (
+        "I promised my wife I'd sell something from the collection every time I bought something.",
+        "That squares us up through March. I did a lot of damage at a flea market in April.",
+    ),
+    "upkeep": (
+        "I keep it in a climate-controlled storage unit. They raised the rent on me again.",
+        "I've been sleeping in my brother's den. This thing had its own thermostat.",
+    ),
+    "expertise": (
+        "I can pick out a reproduction over the phone. I used to make them for a living.",
+        "I wasn't worried he'd spot a fake. I was worried he'd ask what I used to charge.",
+    ),
+    "use": (
+        "My mom puts it in every photo when she sells stuff online. It's there for scale.",
+        "Now she has to retake the photos. She's got a whole dining room set up there.",
+    ),
+    "terms": (
+        "My brother and I inherited it. We worked out a custody schedule with a mediator.",
+        "Splitting the money's easy. I gotta call the mediator about the carrying case.",
+    ),
+}
+
+
+def _choose_comedy_angle(recent_scripts: list[dict]) -> str:
+    recent = [s["comedy_angle"] for s in recent_scripts if s.get("comedy_angle")][:3]
+    return random.choice([angle for angle in _COMEDY_ANGLES if angle not in recent])
+
+
 CUSTOMER_DEMOGRAPHICS = [
     "28-year-old tattooed male Las Vegas motorcycle mechanic in a faded black band t-shirt and trucker cap",
     "67-year-old retired Navy veteran with white crew cut wearing a crisp khaki collared polo and wire glasses",
@@ -718,6 +765,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         submitted_by: str = "",
         requested_price: int | None = None,
         episode_id: str | None = None,
+        comedy_angle: str = "",
     ) -> EpisodeScript:
         cast = self.bible["cast"]
         ep_id = episode_id or f"ep_{uuid.uuid4().hex[:8]}"
@@ -951,6 +999,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
 
         return EpisodeScript(
             episode_id=ep_id,
+            comedy_angle=comedy_angle,
             title=str(raw.get("title") or item_name[:48]).strip(),
             item_name=item_name,
             item_visual_prompt=str(raw.get("item_visual_prompt") or f"Photorealistic photo of {item_name}").strip(),
@@ -1169,10 +1218,12 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         submitted_by: str = "",
         notes: str = "",
         archetype_id: str | None = None,
+        comedic: bool = False,
         allow_fallback: bool = True,
     ) -> EpisodeScript:
         """Generate a full structured episode script via the configured OpenAI-compatible LLM."""
         archetype = _choose_archetype(archetype_id, episode_length=self.settings.episode_length)
+        comedy_angle = _choose_comedy_angle(recent_scripts or []) if comedic else ""
         headers = {"Content-Type": "application/json"}
         if self.settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
@@ -1183,9 +1234,14 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         )
         pitched_item = ""
         if consider_returning_guest and not requested_item:
+            pitch_direction = (
+                "Pick something real that could lead to a bizarre but believable conversation. "
+                if comedic else ""
+            )
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
                 f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
+                f"{pitch_direction}"
                 f"Recent items to avoid duplicating: {json.dumps((recent_items or [])[:40])}. "
                 'Return only {"item_name":"a concrete, distinctive item name under 65 characters"}.'
             )
@@ -1218,6 +1274,16 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             guest_matches=guest_matches,
         )
         history = recent_patterns(recent_scripts or [])
+        if comedic:
+            # Both the draft and the dialogue editor see the same direction.
+            history += (
+                "\nPlay this deal as deadpan comedy. Let one part of the story get genuinely wild. "
+                f"Try this if it fits. {_COMEDY_ANGLES[comedy_angle]} "
+                "Find the version that fits this particular item. Plant a specific detail in the spoken dialogue, "
+                "then let a later question or revelation make it even stranger. Keep the setup and payoff when editing. "
+                "Everyone takes the transaction seriously. Let the shop worry about authenticity, resale and margin. "
+                "Keep the item, prices, casting and outcome intact. Skip canned jokes, winks and supernatural explanations."
+            )
         if history:
             user_prompt += "\n" + history
 
@@ -1269,7 +1335,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 raw = self._polish_dialogue(raw, headers=headers, history=history)
                 self._reconcile_prices(raw, headers)
                 self._fit_dialogue(raw, headers)
-                script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price)
+                script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price,
+                                               comedy_angle=comedy_angle)
                 call = next((i for i, shot in enumerate(script.shots) if
                              shot.beat == "call_buddy" and shot.speaker in self.bible["cast"]), None)
                 if archetype["uses_expert"]:
@@ -1291,6 +1358,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             requested_item=requested_item,
             requested_price=requested_price,
             submitted_by=submitted_by,
+            comedy_angle=comedy_angle,
         )
 
     def fallback_episode(
@@ -1299,6 +1367,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         requested_item: str = "",
         requested_price: int | None = None,
         submitted_by: str = "",
+        comedy_angle: str = "",
     ) -> EpisodeScript:
         """Deterministic seed fallback when the LLM endpoint is offline."""
         seed = random.choice(self.bible["seed_premises"])
@@ -1391,4 +1460,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 },
             ],
         }
-        return self._hydrate_episode(raw, submitted_by=submitted_by)
+        if comedy_angle:
+            # Keep the offline script's price-bearing negotiation intact.
+            setup, payoff = _FALLBACK_ASIDES[comedy_angle]
+            raw["shots"][1]["dialogue"] = setup
+            raw["shots"][-1]["dialogue"] = payoff
+        return self._hydrate_episode(raw, submitted_by=submitted_by, comedy_angle=comedy_angle)

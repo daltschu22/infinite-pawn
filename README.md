@@ -97,6 +97,8 @@ Customer and appraiser voice references ship with the producer. It rotates one-o
 
 The producer shuffles the background tracks and saves both choices for each episode. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
+Every third script gets a deadpan comedy prompt. The writer varies the premise and plays the negotiation straight. The count carries across batches and excludes cancelled episodes. Each script saves its `comedy_angle` for future writers to avoid repeating. The channel still shuffles the finished episodes.
+
 ### 4. Prepare and evaluate optional training runs
 
 Use a new dataset or run name for each experiment. The CLI serializes GPU work with the producer. Local extraction, video planning and writer preparation can run during a render. Video and writer preparation both reserve entire source episodes for validation using the same stable hash. Adding a season keeps earlier episodes on their original side of the split.

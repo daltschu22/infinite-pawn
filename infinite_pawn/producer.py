@@ -88,7 +88,10 @@ class EndlessProducer:
 
         written: list[EpisodeScript] = []
         pending_priority = priority_submission_id
-        for _ in range(count):
+        # The producer lock serializes writers. Only saved scripts advance the
+        # cadence, even when Studio resumes a partially written batch.
+        prior = sum(n for status, n in self.store.count_by_status().items() if status != "cancelled")
+        for number in range(prior + 1, prior + count + 1):
             started = time.monotonic()
             recent = self.store.recent_item_names(limit=150)
             ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
@@ -102,26 +105,22 @@ class EndlessProducer:
                 sub = self.store.next_pending_submission()
             if sub:
                 log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
-                script = self.writer.write_episode(
-                    recent_items=recent,
-                    recent_scripts=self.store.recent_scripts(),
-                    ledger_items=ledger,
-                    requested_item=sub.item_name,
-                    requested_price=sub.asking_price,
-                    submitted_by=sub.submitted_by,
-                    notes=sub.notes,
-                    allow_fallback=allow_fallback,
-                )
-                self.store.save_script(script, studio_batch_id=studio_batch_id)
+            script = self.writer.write_episode(
+                recent_items=recent,
+                recent_scripts=self.store.recent_scripts(),
+                ledger_items=ledger,
+                requested_item=sub.item_name if sub else "",
+                requested_price=sub.asking_price if sub else None,
+                submitted_by=sub.submitted_by if sub else "",
+                notes=sub.notes if sub else "",
+                comedic=number % 3 == 0,
+                allow_fallback=allow_fallback,
+            )
+            self.store.save_script(script, studio_batch_id=studio_batch_id)
+            if sub:
                 self.store.mark_submission_scripted(sub.id, script.episode_id)
-            else:
-                script = self.writer.write_episode(
-                    recent_items=recent,
-                    recent_scripts=self.store.recent_scripts(),
-                    ledger_items=ledger,
-                    allow_fallback=allow_fallback,
-                )
-                self.store.save_script(script, studio_batch_id=studio_batch_id)
+            if script.comedy_angle:
+                log.info("[%s] Deadpan comedy on deal %d (%s)", script.episode_id, number, script.comedy_angle)
             log.info("Scripted [%s]: %s (ask $%s -> offer $%s, closed=%s)", script.episode_id, script.item_name, f"{script.asking_price:,}", f"{script.final_offer:,}", script.deal_closed)
             log.info("[%s] Script saved in %.1fs", script.episode_id, time.monotonic() - started)
             written.append(script)

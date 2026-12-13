@@ -79,6 +79,7 @@ class EpisodeScript:
     submitted_by: str = ""
     shots: list[ShotSpec] = field(default_factory=list)
     deal_type: str = "sale"
+    comedy_angle: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -97,6 +98,7 @@ class EpisodeScript:
             final_offer=int(raw["final_offer"]),
             deal_closed=bool(raw["deal_closed"]),
             deal_type=str(raw.get("deal_type", "sale")),
+            comedy_angle=str(raw.get("comedy_angle") or ""),
             customer_name=str(raw["customer_name"]),
             customer_occupation=str(raw["customer_occupation"]),
             customer_visual_prompt=str(raw["customer_visual_prompt"]),
