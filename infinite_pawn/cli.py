@@ -62,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
 
     preview = sub.add_parser("preview-openai", help="Generate one reviewed script via OpenAI, without queuing or rendering.")
     preview.add_argument("--model", default="gpt-6.3-astra")
+    preview.add_argument("--effort", choices=("low", "medium", "high"), default="low",
+                         help="Reasoning effort for every OpenAI writing and review call (default: low).")
     preview.add_argument("--comedy", action="store_true")
     preview.add_argument("--item", default="", help="Optional item to use in the preview.")
     preview.add_argument("--length", choices=("full", "short", "mixed"), default="full")
@@ -185,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         # This path never constructs a producer, switches GPU mode or consumes a submission.
         cfg = replace(settings, llm_model=args.model, llm_url=OPENAI_URL, llm_api_key=key,
                       writer_lora="", episode_length=args.length)
-        writer = EpisodeWriter(cfg, load_show_bible(cfg.bible_path))
+        writer = EpisodeWriter(cfg, load_show_bible(cfg.bible_path), openai_effort=args.effort)
         recent = Store(cfg.db_path, read_only=True).recent_scripts(150) if cfg.db_path.is_file() else []
         try:
             script = writer.write_episode(

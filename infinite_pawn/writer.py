@@ -476,10 +476,11 @@ def _choose_archetype(archetype_id: str | None = None, episode_length: str = "fu
 
 
 class EpisodeWriter:
-    def __init__(self, settings: Settings, bible: dict[str, Any]):
+    def __init__(self, settings: Settings, bible: dict[str, Any], *, openai_effort: str = "low"):
         self.settings = settings
         self.bible = bible
         self.openai = not settings.writer_lora and settings.llm_url == OPENAI_URL
+        self.openai_effort = openai_effort
         self.openai_usage: list[dict] = []
 
     def _guest_fit(self, item: str, profiles: dict, headers: dict, question: str = "") -> dict[str, str]:
@@ -1006,7 +1007,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             timeout = max(timeout, 60 + int(options["max_tokens"]) // 9)
         elif self.openai:
             # Reasoning models share their completion budget with the returned JSON.
-            options["max_completion_tokens"] = options.pop("max_tokens") + 1500
+            reasoning_budget = {"low": 1500, "medium": 4096, "high": 8192}[self.openai_effort]
+            options["max_completion_tokens"] = options.pop("max_tokens") + reasoning_budget
             options.pop("temperature", None)
             options["store"] = False
             # JSON mode also requires an explicit instruction on short item and guest prompts.
@@ -1014,9 +1016,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 "json" in msg["content"].lower() for msg in options["messages"]
             ):
                 options["messages"] = [*options["messages"], {"role": "user", "content": "Return only JSON."}]
-            if self.settings.llm_model.startswith(("gpt-5", "gpt-6", "o")):
-                options["reasoning_effort"] = "low"
-            timeout = max(timeout, 120)
+            if self.openai_effort != "low" or self.settings.llm_model.startswith(("gpt-5", "gpt-6", "o")):
+                options["reasoning_effort"] = self.openai_effort
+            timeout = max(timeout, 120 if self.openai_effort == "low" else 360)
         elif self.settings.llm_model == "spark":
             options["chat_template_kwargs"] = {"enable_thinking": False}
         else:
@@ -1046,6 +1048,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             usage = body.get("usage") or {}
             self.openai_usage.append({
                 "model": body["model"], "input_tokens": usage.get("prompt_tokens", 0),
+                "reasoning_effort": options.get("reasoning_effort"),
+                "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
                 "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0),
                 "output_tokens": usage.get("completion_tokens", 0),
             })

@@ -144,6 +144,8 @@ mkdir -p data
 infinite-pawn preview-openai --comedy > data/comedy-preview.json
 ```
 
+Use `--effort high` to request more reasoning on every call, including dialogue edits and reviews. The default is `low`, and `medium` is also available. Higher effort can increase latency and cost. Each response records the requested effort and the reasoning token count when available. Reasoning tokens are included in the output total.
+
 Leave off `--comedy` for an ordinary deal. Use `--item "A rusted bicycle with no wheels"` to try a specific premise. The command sends the show brief, selected item, relevant cast details, recurring dialogue patterns and draft material to OpenAI. It omits source transcripts. API calls are billable, including retries. The JSON output includes the reviewed script and token usage for each response.
 
 Set `PAWN_WRITER_LORA` in the producer's local `.env` to select a trained Qwen3-14B adapter. Leaving it empty uses the configured OpenAI-compatible endpoint. Training a new run leaves the selection unchanged.
