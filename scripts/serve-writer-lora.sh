@@ -2,17 +2,18 @@
 # Serve the fine-tuned Pawn Stars Writer LoRA (Qwen3-14B + PEFT adapter) as an OpenAI-compatible
 # `/v1/chat/completions` endpoint on DGX Spark (default port 8096) so `infinite-pawn write` and
 # `infinite-pawn produce` can use it directly via:
-#   PAWN_LLM_URL=http://<spark-host>:8096/v1
+#   PAWN_LLM_URL=http://127.0.0.1:8096/v1
 #   PAWN_LLM_MODEL=pawn-writer
 #
 # Usage (run on Spark or over SSH):
-#   ./scripts/serve-writer-lora.sh
-#   WRITER_SERVE_PORT=8096 WRITER_RUN_NAME=pawn_stars_writer_v1 ./scripts/serve-writer-lora.sh
+#   WRITER_SERVE_PORT=8096 WRITER_RUN_NAME=pawn_stars_writer_v2 ./scripts/serve-writer-lora.sh
+# The managed GGUF runtime does not require this standalone PEFT server.
 
 set -euo pipefail
 
 BASE_MODEL="${WRITER_BASE_MODEL:-Qwen/Qwen3-14B}"
-RUN_NAME="${WRITER_RUN_NAME:-pawn_stars_writer_v1}"
+RUN_NAME="${WRITER_RUN_NAME:-${PAWN_WRITER_LORA:?Select the trained checkpoint with WRITER_RUN_NAME}}"
+[[ $RUN_NAME =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || { echo "Invalid run name" >&2; exit 1; }
 PORT="${WRITER_SERVE_PORT:-8096}"
 HOST="${WRITER_SERVE_HOST:-127.0.0.1}"
 

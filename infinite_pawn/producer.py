@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import logging
@@ -23,6 +24,7 @@ from .render_timing import clip_save_times, mark_render_start, shot_pace
 from .renderer import EpisodeRenderer
 from .spark_mode import SparkModeClient
 from .writer import EpisodeWriter
+from .writer_runtime import writer_settings
 
 
 log = logging.getLogger(__name__)
@@ -72,11 +74,34 @@ class EndlessProducer:
         self.settings = settings
         self.bible = bible
         self.store = store
-        self.writer = EpisodeWriter(settings, bible)
+        self._writer_stack: ExitStack | None = None
+        self._writer: EpisodeWriter | None = None
         self.backend = create_backend(settings)
         self.spark_mode = SparkModeClient(settings.spark_mode_url)
         self.renderer = EpisodeRenderer(settings, bible, self.backend, store=store, spark_mode=self.spark_mode)
         self.compositor = EpisodeCompositor(settings, bible, store=store)
+
+    @contextmanager
+    def writing_session(self):
+        """Lazily load once across retries and release before the video phase."""
+        if self._writer_stack is not None:
+            yield
+            return
+        with ExitStack() as stack:
+            self._writer_stack = stack
+            try:
+                yield
+            finally:
+                self._writer = None
+                self._writer_stack = None
+
+    def session_writer(self) -> EpisodeWriter:
+        if self._writer_stack is None:
+            raise RuntimeError("Open a writing session first")
+        if self._writer is None:
+            cfg = self._writer_stack.enter_context(writer_settings(self.settings, self.spark_mode))
+            self._writer = EpisodeWriter(cfg, self.bible)
+        return self._writer
 
     def write_batch(
         self,
@@ -87,10 +112,11 @@ class EndlessProducer:
         studio_batch_id: str | None = None,
     ) -> list[EpisodeScript]:
         """Write `count` new episodes, prioritizing `priority_submission_id` or oldest pending viewer submission."""
-        if self.spark_mode.configured and self.settings.spark_auto_switch:
-            log.info("Switching Spark to LLM mode (%s) for script batching", self.settings.spark_llm_mode)
-            self.spark_mode.switch_to(self.settings.spark_llm_mode)
+        with self.writing_session():
+            return self._write_batch(count, allow_fallback, priority_submission_id, studio_batch_id)
 
+    def _write_batch(self, count: int, allow_fallback: bool, priority_submission_id: int | None,
+                     studio_batch_id: str | None) -> list[EpisodeScript]:
         written: list[EpisodeScript] = []
         pending_priority = priority_submission_id
         # The producer lock serializes writers. Only saved scripts advance the
@@ -110,7 +136,7 @@ class EndlessProducer:
                 sub = self.store.next_pending_submission()
             if sub:
                 log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
-            script = self.writer.write_episode(
+            script = self.session_writer().write_episode(
                 recent_items=[row["item_name"] for row in recent],
                 recent_scripts=recent,
                 ledger_items=ledger,
@@ -140,14 +166,13 @@ class EndlessProducer:
         library = self.settings.library_dir
         if active.exists() or active.is_symlink() or (library and (library / episode_id).exists()):
             raise ValueError(f"Refusing to replace a script with existing assets: {episode_id}")
-        if self.spark_mode.configured and self.settings.spark_auto_switch:
-            self.spark_mode.switch_to(self.settings.spark_llm_mode)
         recent = self.store.recent_scripts(limit=150)
-        script = self.writer.write_episode(
-            recent_items=[row["item_name"] for row in recent], recent_scripts=recent,
-            ledger_items=[row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]],
-            comedic=bool(json.loads(previous.script_json).get("comedy_angle")), allow_fallback=False,
-        )
+        with self.writing_session():
+            script = self.session_writer().write_episode(
+                recent_items=[row["item_name"] for row in recent], recent_scripts=recent,
+                ledger_items=[row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]],
+                comedic=bool(json.loads(previous.script_json).get("comedy_angle")), allow_fallback=False,
+            )
         script.episode_id = episode_id
         self.store.replace_pending_script(previous, script)
         log.info("[%s] Replaced pending script with %s", episode_id, script.title)
@@ -336,7 +361,7 @@ class EndlessProducer:
                 if not self.spark_mode.configured or self.settings.spark_auto_switch:
                     can_llm = True
                 else:
-                    can_llm, _ = self._spark_mode_ready(self.settings.spark_llm_mode)
+                    can_llm, _ = self._spark_mode_ready("idle" if self.settings.writer_lora else self.settings.spark_llm_mode)
                 if can_llm:
                     target_buffer = script_buffer
                     if max_episodes > 0:
@@ -347,7 +372,7 @@ class EndlessProducer:
                             self.write_batch(count=needed, allow_fallback=not self.spark_mode.configured)
                         except Exception:
                             log.exception("Error while writing script batch")
-                elif queued_scripts == 0:
+                elif queued_scripts == 0 and not self.settings.writer_lora:
                     log.info("No scripted episodes and Spark not in LLM mode; seeding one fallback script")
                     try:
                         self.write_batch(count=1, allow_fallback=True)

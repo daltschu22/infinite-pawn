@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_tstwr = sub.add_parser("test-writer", help="Run 3 unseen open-ended prompts against the trained Pawn Stars Writer LoRA on Spark.")
     p_tstwr.add_argument("--base-model", default="Qwen/Qwen3-14B")
-    p_tstwr.add_argument("--run-name", default="pawn_stars_writer_v1")
+    p_tstwr.add_argument("--run-name", help="Defaults to the configured script adapter.")
 
     music = sub.add_parser("gen-music", help="Generate instrumental opening cues and dialogue beds on Spark.")
     music.add_argument("--missing-only", action="store_true", help="Keep existing soundtrack recordings.")
@@ -557,7 +557,7 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         env["PAWN_SPARK_MODE_URL"] = settings.spark_mode_url if settings.spark_auto_switch else ""
         env["PAWN_PRODUCER_LOCKED"] = "1"
         env["WRITER_BASE_MODEL"] = args.base_model
-        env["WRITER_RUN_NAME"] = args.run_name
+        env["WRITER_RUN_NAME"] = args.run_name or settings.writer_lora or "pawn_stars_writer_v1"
         _sp.run(["bash", str(script_path)], env=env, check=True)
         return 0
 

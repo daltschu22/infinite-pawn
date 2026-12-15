@@ -493,7 +493,11 @@ class EpisodeWriter:
     ) -> str:
         cast = self.bible["cast"]
         customer_demo = random.choice(CUSTOMER_DEMOGRAPHICS)
+        # The episode adapter tends to copy verbatim examples. Keep the full
+        # duplicate check in code and leave old items out of its draft context.
         recent_block = "\n".join(f"- {name}" for name in recent_items[:120]) or "(none yet)"
+        if self.settings.writer_lora:
+            recent_block = "The producer checks against the catalog. Keep the chosen object."
         ledger_block = "\n".join(f"- {name}" for name in ledger_items[:8]) or "(shelf is empty)"
 
         is_instant_pass = archetype["id"] == "instant_fake_pass"
@@ -607,7 +611,9 @@ class EpisodeWriter:
         )
 
         corpus_dir = self.settings.data_dir / "script_corpus"
-        real_excerpts = [] if comedic else sample_real_deal_excerpts(corpus_dir, count=2, max_chars=750)
+        real_excerpts = [] if comedic or self.settings.writer_lora else sample_real_deal_excerpts(
+            corpus_dir, count=2, max_chars=750
+        )
         style_reference_block = ""
         if real_excerpts:
             joined = "\n\n---\n\n".join(real_excerpts)
@@ -957,13 +963,26 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         )
 
     def _request_json(self, payload: dict[str, Any], headers: dict[str, str], timeout: int) -> dict[str, Any]:
-        options = dict(payload, response_format={"type": "json_object"})
-        if self.settings.llm_model == "spark":
+        options = dict(payload)
+        options.setdefault("response_format", {"type": "json_object"})
+        if self.settings.writer_lora:
+            if self.settings.llm_model != self.settings.writer_lora or not self.settings.llm_url.startswith("http://127.0.0.1:"):
+                raise RuntimeError("The trained writer must run inside a verified producer session")
+            # The adapter was trained on full episodes. Leave the base model in
+            # charge of unrelated JSON tasks, including reviewing the draft.
+            # An empty list inherits the server's global scale in llama.cpp.
+            options.setdefault("lora", [{"id": 0, "scale": 0.0}])
+            options["chat_template_kwargs"] = {"enable_thinking": False}
+            timeout = max(timeout, 60 + int(options["max_tokens"]) // 9)
+        elif self.settings.llm_model == "spark":
             options["chat_template_kwargs"] = {"enable_thinking": False}
         else:
             options["reasoning_effort"] = "low"
         while True:
             resp = requests.post(f"{self.settings.llm_url}/chat/completions", headers=headers, json=options, timeout=timeout)
+            if self.settings.writer_lora:
+                resp.raise_for_status()
+                break
             if resp.status_code == 400:
                 unsupported = next((key for key in ("chat_template_kwargs", "reasoning_effort", "response_format")
                                     if key in options and key in resp.text), None)
@@ -973,6 +992,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             resp.raise_for_status()
             break
         body = resp.json()
+        if self.settings.writer_lora and body.get("model") != self.settings.writer_lora:
+            raise RuntimeError("Unexpected model returned a scriptwriter response")
         choice = body["choices"][0]
         content = choice["message"].get("content") or ""
         finish = choice.get("finish_reason") or "unspecified"
@@ -1082,7 +1103,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
 
     def _pitch_comedy(self, angle: str, recent: list[str], requested: str, notes: str,
                       headers: dict[str, str]) -> list[dict[str, str]]:
-        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": recent[:20],
+        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora else recent[:20],
                  "setting": "" if requested else random.choice(CUSTOMER_DEMOGRAPHICS),
                  "viewer_item": requested, "viewer_notes": notes}
         result = self._request_json({
@@ -1159,10 +1180,11 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         if comedic:
             choices = self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
         elif consider_returning_guest and not requested_item:
+            avoid = [] if self.settings.writer_lora else (recent_items or [])[:40]
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
                 f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
-                f"Recent items to avoid duplicating: {json.dumps((recent_items or [])[:40])}. "
+                f"Recent items to avoid duplicating: {json.dumps(avoid)}. "
                 'Return only {"item_name":"a concrete, distinctive item name under 65 characters"}.'
             )
             try:
@@ -1194,7 +1216,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                         guest_matches = self._guest_fit(pitched_item or requested_item,
                                                         self.bible["returning_experts"], headers)
                     user_prompt = self._build_user_prompt(
-                        archetype=archetype, recent_items=recent_items or [], ledger_items=ledger_items or [],
+                        archetype=archetype, recent_items=recent_items or [],
+                        ledger_items=[] if self.settings.writer_lora else ledger_items or [],
                         requested_item=requested_item, requested_price=requested_price, submitted_by=submitted_by,
                         notes=notes, pitched_item=pitched_item, guest_matches=guest_matches, comedic=comedic,
                     )
@@ -1213,6 +1236,17 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     "max_tokens": max_tokens,
                 }
                 new_pitch = False
+                if self.settings.writer_lora:
+                    req_payload["lora"] = [{"id": 0, "scale": 1.0}]
+                    if requested_item or pitched_item:
+                        req_payload["response_format"] = {
+                            "type": "json_object",
+                            "schema": {"type": "object", "properties": {
+                                "archetype": {"type": "string"}, "title": {"type": "string"},
+                                "item_name": {"const": requested_item or pitched_item},
+                            }, "required": ["archetype", "title", "item_name"], "additionalProperties": True},
+                        }
+                    log.info("Drafting with %s at scale 1 (attempt %d)", self.settings.writer_lora, attempt + 1)
                 raw = self._request_json(req_payload, headers, timeout=180)
                 if len(raw.get("shots") or []) > len(archetype["beats"]) + 4:
                     raise ValueError("Keep the scene close to the supplied outline. Do not repeat beats.")
@@ -1314,6 +1348,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     script = revised
                     self._review_episode(script, headers, plan)
                 script.script_review = "dialogue+comedy-v1" if script.comedy_angle else "dialogue-v1"
+                script.writer_lora = self.settings.writer_lora
                 return script
             except Exception as exc:
                 last_exc = exc
@@ -1322,7 +1357,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 if choices and isinstance(exc, comedy.StoryRejected):
                     new_pitch = True
                 log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
-        if (comedic or not allow_fallback) and last_exc is not None:
+        if (comedic or not allow_fallback or self.settings.writer_lora) and last_exc is not None:
             raise last_exc
         return self.fallback_episode(
             requested_item=requested_item,

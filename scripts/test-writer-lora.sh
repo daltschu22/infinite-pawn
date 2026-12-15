@@ -3,12 +3,16 @@
 #
 # Usage:
 #   ./scripts/test-writer-lora.sh
-#   PAWN_SPARK_SSH=user@spark WRITER_RUN_NAME=pawn_stars_writer_v1 ./scripts/test-writer-lora.sh
+#   PAWN_SPARK_SSH=user@spark WRITER_RUN_NAME=pawn_stars_writer_v2 ./scripts/test-writer-lora.sh
 
 set -euo pipefail
 
 BASE_MODEL="${WRITER_BASE_MODEL:-Qwen/Qwen3-14B}"
-RUN_NAME="${WRITER_RUN_NAME:-pawn_stars_writer_v1}"
+RUN_NAME="${WRITER_RUN_NAME:-${PAWN_WRITER_LORA:-pawn_stars_writer_v1}}"
+if [[ ! "$RUN_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ || ! "$BASE_MODEL" =~ ^[a-zA-Z0-9_/.-]+$ ]]; then
+  echo "Invalid writer arguments" >&2
+  exit 1
+fi
 
 PYTHONPATH="$(cd "$(dirname "$0")/.." && pwd)${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH

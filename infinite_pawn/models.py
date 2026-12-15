@@ -81,12 +81,15 @@ class EpisodeScript:
     deal_type: str = "sale"
     comedy_angle: str = ""
     script_review: str = ""
+    writer_lora: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["shots"] = [shot.to_dict() for shot in self.shots]
         if not self.script_review:
             data.pop("script_review")
+        if not self.writer_lora:
+            data.pop("writer_lora")
         return data
 
     @classmethod
@@ -103,6 +106,7 @@ class EpisodeScript:
             deal_type=str(raw.get("deal_type", "sale")),
             comedy_angle=str(raw.get("comedy_angle") or ""),
             script_review=str(raw.get("script_review") or ""),
+            writer_lora=str(raw.get("writer_lora") or ""),
             customer_name=str(raw["customer_name"]),
             customer_occupation=str(raw["customer_occupation"]),
             customer_visual_prompt=str(raw["customer_visual_prompt"]),

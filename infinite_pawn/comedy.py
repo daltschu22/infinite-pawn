@@ -58,7 +58,10 @@ def similar_item(item: str, recent: list[str]) -> bool:
             return True
         previous = words(other)
         common = len(previous & current)
-        if common >= 3 and common * 2 >= min(len(current), len(previous)):
+        # Shared materials or a venue can dominate a short name. Require
+        # containment or substantial overlap across both descriptions.
+        if common >= 3 and (common == min(len(current), len(previous))
+                            or common * 2 >= len(current | previous)):
             return True
     return False
 

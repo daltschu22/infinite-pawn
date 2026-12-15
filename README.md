@@ -137,7 +137,13 @@ The time estimate uses 113.3 seconds per standard step from a prior run and 63 s
 
 #### Writer
 
-Training and testing an adapter leave the production endpoint unchanged. Check the served base model, adapter and the producer's model setting before comparing outputs. The standard adapter service uses a Qwen3-14B base. A producer pointed at a separate Qwen4 inference service will continue to use that service. Evaluate the actual multi-pass writer on both ordinary and comedic deals before switching.
+Set `PAWN_WRITER_LORA` in the producer's local `.env` to select a trained Qwen3-14B adapter. Leaving it empty uses the configured OpenAI-compatible endpoint. Training a new run leaves the selection unchanged.
+
+With the adapter selected, the producer loads the local Q8_0 base and F16 LoRA in llama.cpp for each writing batch. It clears the previous GPU workload through the configured mode switcher and starts a loopback server over SSH. The producer checks the base file, quantization, model alias, adapter file and scale before accepting requests. Full episode drafts use the adapter at scale 1. Pitching, dialogue corrections and review use the same base with the adapter explicitly set to 0. The server exits before rendering resumes. A failed adapter load stops writing. Studio can still render eligible queued scripts.
+
+The temporary writer belongs to the producer. Spark Mode may show idle while the writer owns the GPU. Use Studio and the producer log to check for active work before switching GPU modes manually.
+
+Approved scripts record the adapter name under `writer_lora` alongside `script_review`. Existing scripts retain their original metadata. Inspect the producer log for the verified model and adapter when checking a new run.
 
 ```bash
 # CPU. Stage under a separate directory to preserve the examples used by the live writer.
@@ -150,8 +156,15 @@ infinite-pawn build-writer-sft --corpus-dir data/training-next --max-deals 350
 infinite-pawn build-writer-sft --corpus-dir data/training-next --prepare-only
 
 # GPU. Train and compare the saved adapter on repeatable prompts.
-infinite-pawn train-writer --corpus-dir data/training-next --run-name writer_v2
-infinite-pawn test-writer --run-name writer_v2
+infinite-pawn train-writer --corpus-dir data/training-next --run-name pawn_stars_writer_v2
+infinite-pawn test-writer --run-name pawn_stars_writer_v2
+
+# On the GPU host, use the training venv, cached base and /opt/llama.cpp.
+# Provide the local base snapshot directory as a second argument if needed.
+./scripts/prepare-writer-lora.sh pawn_stars_writer_v2
+
+# On the producer, put this setting in .env before starting the next worker.
+PAWN_WRITER_LORA=pawn_stars_writer_v2
 ```
 
 `--reuse` matches previously captioned episodes by name, season and modification time. Omit it after changes to subtitle parsing. A transcript that previously exceeded the 3,200-character limit needs a new structured example. If the model identifies an incomplete deal, it can skip it. The writer mixes structured scripts with about 35% dialogue continuations and trains on assistant completions. It evaluates once per epoch and saves the adapter with the lowest validation loss. Compare complete deals, negotiation amounts and variety before changing the live writer. Training leaves production model selection unchanged.

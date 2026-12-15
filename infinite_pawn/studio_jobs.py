@@ -190,21 +190,22 @@ class StudioQueue:
         # warm for the entire writing phase, even when a slot needs a fresh pitch.
         write_error = job["error"]
         misses = 0
-        while not write_error:
-            before = len(self.episodes(batch_id))
-            remaining = job["requested"] - before
-            if remaining <= 0:
-                break
-            try:
-                producer.write_batch(count=remaining, allow_fallback=False, studio_batch_id=batch_id)
-                break
-            except Exception as exc:
-                misses = 1 if len(self.episodes(batch_id)) > before else misses + 1
-                log.exception("Script attempt %d failed in batch %s", misses, batch_id)
-                if misses >= 3:
-                    write_error = f"Writing paused after repeated failures: {exc}"[:500]
-                    self.set_status(batch_id, "running", write_error)
+        with producer.writing_session():
+            while not write_error:
+                before = len(self.episodes(batch_id))
+                remaining = job["requested"] - before
+                if remaining <= 0:
                     break
+                try:
+                    producer.write_batch(count=remaining, allow_fallback=False, studio_batch_id=batch_id)
+                    break
+                except Exception as exc:
+                    misses = 1 if len(self.episodes(batch_id)) > before else misses + 1
+                    log.exception("Script attempt %d failed in batch %s", misses, batch_id)
+                    if misses >= 3:
+                        write_error = f"Writing paused after repeated failures: {exc}"[:500]
+                        self.set_status(batch_id, "running", write_error)
+                        break
 
         archive_retry: dict[str, float] = {}
         while True:
@@ -224,25 +225,26 @@ class StudioQueue:
                 # pending rewrites together during one writer session.
                 failed_rewrites = []
                 consecutive_failures = 0
-                for row in eligible:
-                    if row["status"] != "rewrite":
-                        continue
-                    for attempt in range(1, 4):
-                        try:
-                            producer.rewrite_episode(row["episode_id"])
-                            consecutive_failures = 0
+                with producer.writing_session():
+                    for row in eligible:
+                        if row["status"] != "rewrite":
+                            continue
+                        for attempt in range(1, 4):
+                            try:
+                                producer.rewrite_episode(row["episode_id"])
+                                consecutive_failures = 0
+                                break
+                            except Exception as exc:
+                                log.exception("Rewrite %d failed for %s", attempt, row["episode_id"])
+                                if attempt == 3:
+                                    failed_rewrites.append(row["episode_id"])
+                                    consecutive_failures += 1
+                                    write_error = f"Rewrite paused for {', '.join(failed_rewrites)}: {exc}"[:500]
+                                    self.set_status(batch_id, "running", write_error)
+                        # One bad premise shouldn't block another. Stop this writing
+                        # session if several consecutive slots exhaust their retries.
+                        if consecutive_failures >= 2:
                             break
-                        except Exception as exc:
-                            log.exception("Rewrite %d failed for %s", attempt, row["episode_id"])
-                            if attempt == 3:
-                                failed_rewrites.append(row["episode_id"])
-                                consecutive_failures += 1
-                                write_error = f"Rewrite paused for {', '.join(failed_rewrites)}: {exc}"[:500]
-                                self.set_status(batch_id, "running", write_error)
-                    # One bad premise shouldn't block another. Stop this writing
-                    # session if several consecutive slots exhaust their retries.
-                    if consecutive_failures >= 2:
-                        break
                 continue
             if ep["status"] not in ("archiving", "rendering") and archive_full(producer.store, producer.settings.data_dir):
                 log.warning("Holding new renders until the archive backlog drains or space recovers")

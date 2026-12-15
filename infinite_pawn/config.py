@@ -89,6 +89,7 @@ class Settings:
     llm_url: str = "http://localhost:8000/v1"
     llm_model: str = "spark"
     llm_api_key: str = ""
+    writer_lora: str = ""  # Optional managed Qwen3-14B script adapter, without the .gguf suffix
     episode_length: str = "full"  # full (2-2.5 min, 15-18 shots) | short (30-85s, 4-10 shots) | mixed
 
     # Video/image backend ("spark_studio" or "comfyui")
@@ -182,6 +183,7 @@ class Settings:
             llm_url=os.environ.get("PAWN_LLM_URL", "http://localhost:8000/v1").rstrip("/"),
             llm_model=os.environ.get("PAWN_LLM_MODEL", "spark"),
             llm_api_key=os.environ.get("PAWN_LLM_API_KEY", ""),
+            writer_lora=os.environ.get("PAWN_WRITER_LORA", "").strip(),
             episode_length=os.environ.get("PAWN_EPISODE_LENGTH", "full").strip().lower(),
             video_backend=os.environ.get("PAWN_VIDEO_BACKEND", "spark_studio").strip().lower(),
             image_model=os.environ.get("PAWN_IMAGE_MODEL", "flux3k-fast").strip().lower(),
