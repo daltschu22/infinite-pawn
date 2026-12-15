@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from typing import Any
 
+from .backends import cast_refinement_enabled
 from .backends.base import MediaBackend
 from .backends.comfyui import ComfyUIBackend
 from .backends.spark_studio import SparkStudioBackend
@@ -675,6 +676,11 @@ class EpisodeRenderer:
                 "steps": self.settings.video_steps,
                 "seed": _stable_seed(f"{script.episode_id}:vid:{shot.index}"),
             }
+            # Only change the cache key for dialogue that actually gets the second pass.
+            if (cast_refinement_enabled(self.settings) and isinstance(video_backend, SparkStudioBackend)
+                    and shot.speaker in self.bible["cast"] and not guest and shot.dialogue.strip()
+                    and has_voice and ref_imgs):
+                gen_kwargs["refine_audio"] = True
             signature = _fingerprint(vprompt, gen_kwargs, self.settings.video_mode,
                                      self.settings.video_backend, self.settings.video_lora)
             if skip_existing and _matches(clip_path, signature):

@@ -75,6 +75,12 @@ This reproducibly installs and verifies:
 - **Fish Audio Drama 3** (TensorFold native CUDA zero-shot voice cloner)
 - **MiniMax Music 3** (TensorFold CUDA blues-rock bumper generator)
 
+### Main cast audio
+
+Set `PAWN_CAST_AUDIO_REFINE=1` for Spark Studio with `PAWN_VIDEO_MODE=ref2va_turbo`. Each main cast line with a voice reference gets a six-step audio pass after the four Turbo steps. Customers and appraisers keep their first take. The original sampler still supplies every picture. Set the flag to `0` to skip refinement. The worker reads it at startup. Existing published episodes stay as they are.
+
+The pass follows [Adudeguyman’s H3 AudioRefine](https://github.com/Adudeguyman/ComfyUI-H3-AudioRefine) using built-in ComfyUI nodes. It needs the AV latent split and join nodes (`LTXVSeparateAVLatent` and `LTXVConcatAVLatent`). The second sampler keeps the trained LoRA, drops the Turbo adapter, and runs Euler with the simple schedule, 0.5 denoise and guidance 1. Studio estimates main cast and guest times separately.
+
 ### 3. Extract Real Broadcast Refs & Music
 
 If you have source episodes locally (MKV/MP4 with embedded closed captions):

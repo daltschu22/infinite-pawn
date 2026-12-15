@@ -682,6 +682,7 @@
           `mode=${cfg.video_mode}`,
           cfg.resolution,
           `lora=${cfg.video_lora}`,
+          ...(cfg.cast_audio_refine ? ["AudioRefine · main cast"] : []),
           `auto-sync=${cfg.coolify_auto_sync ? "on" : "off"}`,
         ].map(t => `<span class="chip mono">${esc(t)}</span>`).join("");
 

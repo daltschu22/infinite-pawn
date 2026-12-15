@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+from .backends import cast_refinement_enabled
 from .config import Settings, load_show_bible
 from .db import Store
 from .render_timing import clip_save_times, render_started_at, shot_pace
@@ -181,12 +182,15 @@ def _read_timings(path: Path, episodes_dir: Path) -> list[dict[str, Any]]:
 
 
 @lru_cache(maxsize=512)
-def _shot_frames(script_json: str) -> dict[int, int]:
-    shots = json.loads(script_json)["shots"]
-    return {shot["index"]: frames_for_dialogue_ref2va(shot["dialogue"]) for shot in shots}
+def _shot_frames(script_json: str) -> tuple[tuple[int, int, str], ...]:
+    return tuple(
+        (shot["index"], frames_for_dialogue_ref2va(shot["dialogue"]),
+         shot["speaker"] if shot["dialogue"].strip() else "")
+        for shot in json.loads(script_json)["shots"]
+    )
 
 
-def _frame_rate(lines: list[str], video_mode: str) -> float | None:
+def _frame_rate(lines: list[str], video_mode: str, *, refined: bool = False) -> float | None:
     """Median wall seconds per frame from matching GPU renders."""
     samples = []
     started = {}
@@ -196,6 +200,8 @@ def _frame_rate(lines: list[str], video_mode: str) -> float | None:
             if message:
                 started[int(message["idx"])] = datetime.strptime(line[:23], "%Y-%m-%d %H:%M:%S,%f")
             if "Rendered video shot_" not in line or "[tensorfold] " not in line:
+                continue
+            if ("[AudioRefine]" in line) != refined:
                 continue
             report = json.loads(line.rsplit("[tensorfold] ", 1)[1])
             if video_mode != f'{report["model"]}_{report["mode"]}':
@@ -214,7 +220,7 @@ def _frame_rate(lines: list[str], video_mode: str) -> float | None:
 
 
 def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]],
-                   frames: dict[int, int] | None = None, sec_per_frame: float | None = None) -> dict[str, Any]:
+                   shot_seconds: dict[int, float]) -> dict[str, Any]:
     started = render_started_at(ep_dir)
     saved = clip_save_times(ep_dir)
     recent = [row for row in timings if not row.get("rebuild")][:5]
@@ -241,12 +247,12 @@ def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]],
             next_save = started + first_clip
         if next_save is not None:
             finish = max(time.time(), next_save) + (remaining - 1) * pace + (compose or 0)
-    if remaining and frames and sec_per_frame:
+    if remaining and shot_seconds:
         saved_indices = {int(m[1]) for clip in (ep_dir / "clips").glob("shot_*.mp4")
                          if (m := re.match(r"shot_(\d+)_", clip.name))}
-        todo = [n * sec_per_frame for idx, n in frames.items() if idx not in saved_indices]
+        todo = [secs for idx, secs in shot_seconds.items() if idx not in saved_indices]
         if todo and (saved or started):
-            first = todo[0] if saved else recent_median("first_clip_sec") or todo[0]
+            first = todo[0] if saved else max(recent_median("first_clip_sec") or 0, todo[0])
             finish = max(time.time(), (saved[-1] if saved else started) + first) + sum(todo[1:]) + (compose or 0)
     return {"clips_done": len(saved), "started_at": started, "estimated_finish_at": finish}
 
@@ -422,6 +428,20 @@ def create_studio_app(
         log_path = cfg.data_dir / "batch.log"
         log_lines = _read_log_tail(log_path, max_lines=450)
         sec_per_frame = _frame_rate(log_lines, cfg.video_mode)
+        cast_rate = None
+        if cast_refinement_enabled(cfg) and sec_per_frame:
+            # The six extra steps measured 101 s for 124 frames and 128 s for 158.
+            # Replace this initial estimate with wall times from refined shots only.
+            cast_rate = _frame_rate(log_lines, cfg.video_mode, refined=True) or sec_per_frame + 0.81
+
+        def shot_seconds(script_json: str) -> dict[int, float]:
+            if not sec_per_frame:
+                return {}
+            return {
+                idx: frames * (cast_rate if cast_rate and speaker in bible["cast"] else sec_per_frame)
+                for idx, frames, speaker in _shot_frames(script_json)
+            }
+
         activity = _parse_active_activity(log_lines[-60:], running=bool(procs))
 
         timings = _read_timings(cfg.data_dir / "render_timings.jsonl", cfg.episodes_dir)
@@ -443,7 +463,7 @@ def create_studio_app(
                 "asking_price": rec.asking_price,
                 "shots_total": script_shots,
                 "keyframes_done": kfs_done,
-                **_episode_clock(ep_dir, script_shots, timings, _shot_frames(rec.script_json), sec_per_frame),
+                **_episode_clock(ep_dir, script_shots, timings, shot_seconds(rec.script_json)),
             }
 
         try:
@@ -467,9 +487,9 @@ def create_studio_app(
             first_clip, compose = timing_median("first_clip_sec"), timing_median("compose_sec")
             queue_sec = to_write * eta_per_ep_sec
             for episode in store.list_episodes(status="scripted", limit=-1):
-                frames = list(_shot_frames(episode.script_json).values())
-                queue_sec += ((first_clip or frames[0] * sec_per_frame) + sum(frames[1:]) * sec_per_frame + compose
-                              if frames else eta_per_ep_sec)
+                estimates = list(shot_seconds(episode.script_json).values())
+                queue_sec += (max(first_clip, estimates[0]) + sum(estimates[1:]) + compose
+                              if estimates else eta_per_ep_sec)
             if active_ep:
                 finish = active_ep["estimated_finish_at"]
                 queue_sec += max(0, finish - time.time()) if finish else eta_per_ep_sec
@@ -496,6 +516,7 @@ def create_studio_app(
             "timings": {
                 "rows": timings[:25],
                 "seconds_per_frame": sec_per_frame,
+                "refined_seconds_per_frame": cast_rate,
                 "latest_min": round(latest_sec / 60.0, 1) if latest_sec else None,
                 "avg_recent_min": round(avg_sec / 60.0, 1) if avg_sec else None,
                 "est_queue_hours": round(queue_sec / 3600.0, 1) if queued_total else 0.0,
@@ -506,6 +527,7 @@ def create_studio_app(
             "config": {
                 "episode_length": cfg.episode_length,
                 "video_mode": cfg.video_mode,
+                "cast_audio_refine": cast_refinement_enabled(cfg),
                 "resolution": f"{cfg.video_width}x{cfg.video_height}",
                 "video_lora": Path(cfg.video_lora.split(":")[0]).name if cfg.video_lora else "none",
                 "lora_trigger": cfg.lora_trigger,

@@ -236,6 +236,7 @@ class SparkStudioBackend(MediaBackend):
         steps: int = 8,
         seed: int = 0,
         keep_server_warm: bool = False,
+        refine_audio: bool = False,
     ) -> Path:
         output_path = Path(output_path).resolve()
         first_frame = Path(first_frame).resolve() if first_frame else None
@@ -274,37 +275,15 @@ class SparkStudioBackend(MediaBackend):
             return flags
 
         def _video_command(flags: list[str]) -> str:
-            if keep_server_warm and (ref_images or ref_audio):
-                # Keep ComfyUI warm across consecutive shots using the exact same Ref2VA + LoRA
-                # (skips ~75s server kill, 68 GB weight reload, and 37s LoRA re-merge on shots 2..N).
-                # Falls back cleanly to Studio's normal fresh_server() if ComfyUI isn't up or holds another family.
+            if refine_audio and (vmode != "ref2va_turbo" or not ref_audio or not ref_images):
+                raise ValueError("Cast AudioRefine requires Ref2VA Turbo with picture and voice references")
+            if refine_audio or (keep_server_warm and (ref_images or ref_audio)):
+                # Send our standalone driver to Studio without patching its checkout.
+                driver = Path(__file__).with_name("spark_ref2va.py").read_text(encoding="utf-8")
                 return (
-                    f"{shlex.quote(self.python_bin)} -u - video {' '.join(flags)} <<'__WARM_REF2VA__'\n"
-                    "import sys\n"
-                    "sys.path.insert(0, 'spark')\n"
-                    "import spark_generate as sg\n"
-                    "_orig_fresh = sg.fresh_server\n"
-                    "_orig_ensure = sg.ensure_server\n"
-                    "def _warm_fresh(why=''):\n"
-                    "    last = sg.side('kind').read_text().strip() if sg.side('kind').exists() else ''\n"
-                    "    if sg.up() and last.startswith('ref2va-'):\n"
-                    "        print('[infinite-pawn] Keeping warm Ref2VA+LoRA ComfyUI server loaded', flush=True)\n"
-                    "        return\n"
-                    "    _orig_fresh(why)\n"
-                    "def _warm_ensure(kind='video'):\n"
-                    "    last = sg.side('kind').read_text().strip() if sg.side('kind').exists() else ''\n"
-                    "    if kind == 'ref2va' and sg.up() and last.startswith('ref2va-'):\n"
-                    "        return\n"
-                    "    _orig_ensure(kind)\n"
-                    "sg.fresh_server = _warm_fresh\n"
-                    "sg.ensure_server = _warm_ensure\n"
-                    "sg.progress_file.on_cancel()\n"
-                    "try:\n"
-                    "    sg.main()\n"
-                    "except BaseException as err:\n"
-                    "    sg.progress_file.stopped_by(err)\n"
-                    "    raise\n"
-                    "__WARM_REF2VA__"
+                    f"{shlex.quote(self.python_bin)} -u - video {' '.join(flags)} <<'__PAWN_REF2VA__'\n"
+                    f"{driver}\nrun(keep_warm={bool(keep_server_warm)}, refine_audio={bool(refine_audio)})\n"
+                    "__PAWN_REF2VA__"
                 )
             return f"{shlex.quote(self.python_bin)} spark/spark_generate.py video {' '.join(flags)}"
 
@@ -317,7 +296,8 @@ class SparkStudioBackend(MediaBackend):
                 flags = _build_flags(rprompt, rout, lambda p: self._upload(p, rdir))
                 script = _video_command(flags)
                 out = self._run_shell(script, timeout=1800)
-                log.info("Rendered video %s: %s", output_path.name, out.strip().splitlines()[-1] if out.strip() else "ok")
+                log.info("Rendered video %s: %s%s", output_path.name, "[AudioRefine] " if refine_audio else "",
+                         out.strip().splitlines()[-1] if out.strip() else "ok")
                 self._download(rout, output_path)
             finally:
                 subprocess.run(
