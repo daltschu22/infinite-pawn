@@ -143,7 +143,9 @@ The time estimate uses 113.3 seconds per standard step from a prior run and 63 s
 
 The default `PAWN_WRITER_PROVIDER=openai` uses GPT-6.3 Astra at high reasoning effort for ordinary deals, comedy and rewrites. Give the producer an `OPENAI_API_KEY` environment variable or set `PAWN_OPENAI_KEY_FILE` to a private file containing only the key. The environment variable takes precedence. Keep the key outside the checkout. The public player needs no credentials.
 
-OpenAI writing skips Spark mode changes. Dataset preparation still uses the configured local endpoint. Approved OpenAI scripts record `writer_model` and `writer_effort`. If generation fails, the worker reports the failure and leaves the slot pending for retry. Previously approved scripts keep their original content.
+Studio starts rendering as soon as the first reviewed script is saved. A single OpenAI writer continues drafting the rest of the batch in order while Spark renders. The publisher independently picks up finished episodes. Restarting Studio resumes the batch from its saved scripts and clips. Local writers finish writing before handing Spark over to the renderer.
+
+Dataset preparation still uses the configured local endpoint. Approved OpenAI scripts record `writer_model` and `writer_effort`. If generation fails, the worker reports the failure and leaves the slot pending for retry. Previously approved scripts keep their original content.
 
 For one preview, run the command below. It reads recent scripts for duplicate checks and leaves the queue and GPU alone.
 

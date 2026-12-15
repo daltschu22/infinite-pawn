@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 import fcntl
 import logging
@@ -186,6 +187,22 @@ class StudioQueue:
             return
         batch_id = job["id"]
         self.set_status(batch_id, "running", job["error"])
+        if (producer.settings.writer_provider == "openai" and not job["error"]
+                and len(self.episodes(batch_id)) < job["requested"]):
+            # Keep one writer for cadence and duplicate checks. The renderer only sees
+            # complete scripts committed with their batch membership in one transaction.
+            log.info("Studio batch %s: writing with OpenAI alongside rendering", batch_id)
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="scriptwriter") as pool:
+                writing = pool.submit(self._write_remaining, producer, job)
+                self._render_available(producer, job, writing=writing)
+                writing.result()
+        else:
+            # The local writer must release Spark before video work can start.
+            error = self._write_remaining(producer, job)
+            self._render_available(producer, job, write_error=error)
+
+    def _write_remaining(self, producer: EndlessProducer, job: sqlite3.Row) -> str:
+        batch_id = job["id"]
         # A failed premise must not abandon the remaining slots. Keep the LLM
         # warm for the entire writing phase, even when a slot needs a fresh pitch.
         write_error = job["error"]
@@ -206,17 +223,28 @@ class StudioQueue:
                         write_error = f"Writing paused after repeated failures: {exc}"[:500]
                         self.set_status(batch_id, "running", write_error)
                         break
+        return write_error
 
+    def _render_available(self, producer: EndlessProducer, job: sqlite3.Row, *,
+                          writing: Future[str] | None = None, write_error: str = "") -> None:
+        batch_id = job["id"]
         archive_retry: dict[str, float] = {}
         while True:
+            if writing is not None and writing.done():
+                write_error = writing.result()
+                writing = None
             # Re-query after each episode. A retry due in 30 seconds should not
             # wait for the entire queue to finish, or skip a manual Studio retry.
             now = time.time()
             eligible = [row for row in self.episodes(batch_id)
                         if row["status"] not in ("ready", "retired") and row["attempts"] < MAX_RENDER_ATTEMPTS
-                        and not (row["status"] == "rewrite" and write_error)
+                        and not (row["status"] == "rewrite" and (writing is not None or write_error))
                         and row["retry_after"] <= now and archive_retry.get(row["episode_id"], 0) <= now]
             if not eligible:
+                if writing is not None:
+                    # Re-read membership after every wait, including the final commit.
+                    wait([writing], timeout=1)
+                    continue
                 break
             priority = {"archiving": 0, "rendering": 1, "failed": 2}
             ep = min(eligible, key=lambda row: priority.get(row["status"], 3))
@@ -248,7 +276,7 @@ class StudioQueue:
                 continue
             if ep["status"] not in ("archiving", "rendering") and archive_full(producer.store, producer.settings.data_dir):
                 log.warning("Holding new renders until the archive backlog drains or space recovers")
-                break
+                return
             episode_id = ep["episode_id"]
             try:
                 producer.render_episode(episode_id, skip_existing=True)

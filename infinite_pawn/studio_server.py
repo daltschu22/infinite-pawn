@@ -442,10 +442,15 @@ def create_studio_app(
                 for idx, frames, speaker in _shot_frames(script_json)
             }
 
-        activity = _parse_active_activity(log_lines[-60:], running=bool(procs))
-
         timings = _read_timings(cfg.data_dir / "render_timings.jsonl", cfg.episodes_dir)
         rendering_eps = store.list_episodes(status="rendering", limit=3)
+        # New scripts can finish while a shot is on the GPU. Keep the render clock
+        # and active episode tied to the renderer when their log entries interleave.
+        recent_log = log_lines[-60:]
+        if rendering_eps:
+            recent_log = [line for line in recent_log if "Writing scripts with OpenAI" not in line
+                          and not SCRIPTED_RE.search(line)]
+        activity = _parse_active_activity(recent_log, running=bool(procs))
         active_ep = None
         if rendering_eps:
             rec = next((ep for ep in rendering_eps if ep.episode_id == activity["episode_id"]), rendering_eps[0])
