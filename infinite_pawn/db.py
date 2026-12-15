@@ -200,6 +200,21 @@ class Store:
                              [(episode_id, role, voice) for role, voice in assigned.items()])
             return assigned
 
+    def replace_pending_script(self, previous: EpisodeRecord, script: EpisodeScript) -> None:
+        """Commit the complete replacement only if the source and its queue state still match."""
+        if previous.episode_id != script.episode_id or previous.submitted_by or script.submitted_by:
+            raise ValueError("Expected the same non-viewer slot")
+        with self._connect() as conn:
+            changed = conn.execute("""
+                UPDATE episodes SET title=?, item_name=?, asking_price=?, appraised_value=?,
+                    final_offer=?, deal_closed=?, script_json=?, status='scripted', error=''
+                WHERE episode_id=? AND status='rewrite' AND script_json=? AND video_path='' AND submitted_by=''
+            """, (script.title, script.item_name, script.asking_price, script.appraised_value, script.final_offer,
+                  int(script.deal_closed), json.dumps(script.to_dict(), ensure_ascii=False),
+                  previous.episode_id, previous.script_json)).rowcount
+            if changed != 1:
+                raise ValueError(f"Script changed while writing: {previous.episode_id}")
+
     def save_script(self, script: EpisodeScript, *, studio_batch_id: str | None = None) -> EpisodeRecord:
         now = _utc_now()
         payload = json.dumps(script.to_dict(), ensure_ascii=False)

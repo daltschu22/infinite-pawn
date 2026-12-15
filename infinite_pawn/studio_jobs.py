@@ -93,6 +93,22 @@ class StudioQueue:
             if row["requested"] != count:
                 raise ValueError("This request already queued a different number of episodes")
 
+    def request_rewrites(self, batch_id: str, episode_ids: list[str]) -> None:
+        """Reserve unstarted, generated slots. Keep each script until a replacement passes review."""
+        with self.connect() as conn:
+            for episode_id in episode_ids:
+                changed = conn.execute("""
+                    UPDATE episodes SET status = 'rewrite' WHERE episode_id = ?
+                    AND status IN ('scripted', 'rewrite') AND submitted_by = ''
+                    AND video_path = '' AND thumbnail_path = ''
+                    AND episode_id IN (SELECT episode_id FROM studio_batch_episodes WHERE batch_id = ?)
+                    AND episode_id NOT IN (SELECT episode_id FROM episode_guest_voices)
+                    AND episode_id NOT IN (SELECT episode_id FROM studio_render_failures)
+                    AND NOT EXISTS (SELECT 1 FROM submissions WHERE episode_id = episodes.episode_id)
+                """, (episode_id, batch_id)).rowcount
+                if changed != 1:
+                    raise ValueError(f"Slot is not an unstarted generated script: {episode_id}")
+
     def retry(self, batch_id: str) -> bool:
         with self.connect() as conn:
             changed = conn.execute(
@@ -129,8 +145,8 @@ class StudioQueue:
             conn.execute("BEGIN")
             counts = episode_status_counts(conn)
             rows = conn.execute("""
-                SELECT b.*, count(e.episode_id) AS written,
-                       b.requested - count(e.episode_id) AS unwritten,
+                SELECT b.*, count(CASE WHEN e.status != 'rewrite' THEN 1 END) AS written,
+                       b.requested - count(CASE WHEN e.status != 'rewrite' THEN 1 END) AS unwritten,
                        count(CASE WHEN e.status = 'scripted' THEN 1 END) AS waiting_to_render,
                        count(CASE WHEN e.status = 'rendering' THEN 1 END) AS rendering,
                        count(CASE WHEN e.status = 'archiving' THEN 1 END) AS archiving,
@@ -197,11 +213,37 @@ class StudioQueue:
             now = time.time()
             eligible = [row for row in self.episodes(batch_id)
                         if row["status"] not in ("ready", "retired") and row["attempts"] < MAX_RENDER_ATTEMPTS
+                        and not (row["status"] == "rewrite" and write_error)
                         and row["retry_after"] <= now and archive_retry.get(row["episode_id"], 0) <= now]
             if not eligible:
                 break
             priority = {"archiving": 0, "rendering": 1, "failed": 2}
             ep = min(eligible, key=lambda row: priority.get(row["status"], 3))
+            if ep["status"] == "rewrite":
+                # Wait until we reach the first affected slot, then handle all
+                # pending rewrites together during one writer session.
+                failed_rewrites = []
+                consecutive_failures = 0
+                for row in eligible:
+                    if row["status"] != "rewrite":
+                        continue
+                    for attempt in range(1, 4):
+                        try:
+                            producer.rewrite_episode(row["episode_id"])
+                            consecutive_failures = 0
+                            break
+                        except Exception as exc:
+                            log.exception("Rewrite %d failed for %s", attempt, row["episode_id"])
+                            if attempt == 3:
+                                failed_rewrites.append(row["episode_id"])
+                                consecutive_failures += 1
+                                write_error = f"Rewrite paused for {', '.join(failed_rewrites)}: {exc}"[:500]
+                                self.set_status(batch_id, "running", write_error)
+                    # One bad premise shouldn't block another. Stop this writing
+                    # session if several consecutive slots exhaust their retries.
+                    if consecutive_failures >= 2:
+                        break
+                continue
             if ep["status"] not in ("archiving", "rendering") and archive_full(producer.store, producer.settings.data_dir):
                 log.warning("Holding new renders until the archive backlog drains or space recovers")
                 break
@@ -229,7 +271,7 @@ class StudioQueue:
             conn.execute("BEGIN IMMEDIATE")
             unfinished = conn.execute("""
                 SELECT count(*) AS total, count(CASE WHEN e.status IN ('ready','retired') THEN 1 END) AS ready,
-                       count(CASE WHEN e.status NOT IN ('ready','retired') AND coalesce(f.attempts, 0) < ? THEN 1 END) AS retryable
+                       count(CASE WHEN e.status NOT IN ('ready','retired','rewrite') AND coalesce(f.attempts, 0) < ? THEN 1 END) AS retryable
                 FROM studio_batch_episodes m JOIN episodes e USING (episode_id)
                 LEFT JOIN studio_render_failures f USING (episode_id) WHERE m.batch_id = ?
             """, (MAX_RENDER_ATTEMPTS, batch_id)).fetchone()

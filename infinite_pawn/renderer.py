@@ -677,10 +677,13 @@ class EpisodeRenderer:
                 "seed": _stable_seed(f"{script.episode_id}:vid:{shot.index}"),
             }
             # Only change the cache key for dialogue that actually gets the second pass.
-            if (cast_refinement_enabled(self.settings) and isinstance(video_backend, SparkStudioBackend)
-                    and shot.speaker in self.bible["cast"] and not guest and shot.dialogue.strip()
-                    and has_voice and ref_imgs):
-                gen_kwargs["refine_audio"] = True
+            if cast_refinement_enabled(self.settings) and shot.dialogue.strip():
+                if not isinstance(video_backend, SparkStudioBackend) or not has_voice or not ref_imgs:
+                    raise ValueError(f"Shot {shot.index} lacks the backend or references required for refined dialogue")
+                if shot.speaker in self.bible["cast"]:
+                    if guest:
+                        raise ValueError(f"Shot {shot.index} assigned a guest voice to a cast member")
+                    gen_kwargs["refine_audio"] = True
             signature = _fingerprint(vprompt, gen_kwargs, self.settings.video_mode,
                                      self.settings.video_backend, self.settings.video_lora)
             if skip_existing and _matches(clip_path, signature):

@@ -8,14 +8,12 @@
 
 ```text
   OpenAI-compatible LLM (e.g. Qwen4-35B-FP8 on DGX Spark)
-          │  writes structured JSON across 6 real Pawn Stars archetypes:
-          │  • quick_counter_haggle (no expert)  • classic_expert
-          │  • chumbo_solo_chaos                 • test_drive_demo
-          │  • instant_fake_pass                 • pops_vintage_spotlight
+          │  • Draft the item, cast, story and proposed terms
+          │  • Lock speaker and price assignments, edit the words, review the final dialogue
           ▼
-  Phase 0 — Fish Audio Drama 3 (TensorFold CUDA, single load per episode)
-          │  • Zero-shot voice cloning per character from clean reference WAV + transcript
-          │  • Auto-computes exact video frame count (17n+5 @ 24fps) to fit every line
+  Phase 0 — Prepare voices and timing for the chosen video engine
+          │  • Ref2VA uses direct voice references and estimates the frame budget from dialogue
+          │  • Audio-driven modes can synthesize Drama 3 takes and use their duration
           ▼
   Phase 1 — Black Forest Labs FLUX3-K (photorealistic images)
           │  • Episode item closeup, walk-in customer portrait, optional expert portrait
@@ -103,7 +101,15 @@ Customer and appraiser voice references ship with the producer. It rotates one-o
 
 The producer shuffles the background tracks and saves both choices for each episode. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
-Every third script gets a deadpan comedy prompt. The writer varies the premise and plays the negotiation straight. The count carries across batches and excludes cancelled episodes. Each script saves its `comedy_angle` for future writers to avoid repeating. The channel still shuffles the finished episodes.
+Every third saved deal gets a deadpan comedy pitch. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The writer proposes three stories, skips recent duplicates and picks a premise before considering a recurring expert. The dialogue editor sees that premise. A separate comedy review sees only the final lines and must identify a setup, an escalation and a consequence for the negotiation. A review is a model judgment and can miss weak material.
+
+For all deals, the draft sets the speakers, asking price, appraisal, proposed bids and decision. The producer freezes those terms before editing and inserts the amounts into the corresponding lines. It requests corrections by shot number when a line has extra money, a missing price or too many words. A separate review compares the spoken transaction to the intended deal before any comedy review runs. If it identifies up to three lines to repair, the writer gets one focused revision and the entire dialogue is checked again. Studio retries failed drafts without using offline seed scripts. The editor and reviewer use the configured writer endpoint.
+
+New approved scripts record the checks they passed in `script_review`. An absent field means there is no record of this review. Use it with the render metadata and publication status to track replacements. A render date alone cannot establish when the script was written.
+
+For unstarted, automatically generated Studio slots, `StudioQueue.request_rewrites(batch_id, episode_ids)` marks existing scripts for replacement. Use the producer lock when reserving slots. The original data stays in the catalog, and a reserved script cannot render. Studio counts it under scripts to write. On reaching the first reserved slot, the worker groups the replacements into one writing session. Each reviewed script keeps the original slot ID and comedy designation. A failed rewrite leaves the old script blocked. After repeated failures the worker continues unaffected renders and reports a batch error for retry. Viewer submissions and started renders are ineligible.
+
+Ref2VA takes a reference WAV directly for each speaking role. The single-shot command can use Drama 3 first, so its sound can differ from a full episode. When cast refinement is enabled in Turbo mode, missing references stop the shot. New `render-complete.json` files record the render backend, mode, adapter basename and refinement setting alongside the script and video hashes. These settings describe the render request. The backend logs show what was actually loaded.
 
 ### 4. Prepare and evaluate optional training runs
 
@@ -130,6 +136,8 @@ One 124-frame window at 24 fps contributes about 5.17 seconds of footage. The de
 The time estimate uses 113.3 seconds per standard step from a prior run and 63 seconds per small step from the trainer's estimate. Actual time depends on the machine, caching and settings. Use `--steps` to set a fixed budget instead of `--passes`. Interrupted runs can use `--resume` with matching training inputs and settings. A finished adapter stays intact. Set `PAWN_VIDEO_LORA` to the selected adapter path and strength and `PAWN_LORA_TRIGGER` to the dataset trigger only after evaluation.
 
 #### Writer
+
+Training and testing an adapter leave the production endpoint unchanged. Check the served base model, adapter and the producer's model setting before comparing outputs. The standard adapter service uses a Qwen3-14B base. A producer pointed at a separate Qwen4 inference service will continue to use that service. Evaluate the actual multi-pass writer on both ordinary and comedic deals before switching.
 
 ```bash
 # CPU. Stage under a separate directory to preserve the examples used by the live writer.

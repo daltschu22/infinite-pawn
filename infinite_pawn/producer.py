@@ -12,7 +12,7 @@ import subprocess
 import time
 from typing import Any
 
-from .backends import create_backend
+from .backends import cast_refinement_enabled, create_backend
 from .compositor import EpisodeCompositor, probe_duration
 from .config import Settings
 from .db import Store
@@ -98,7 +98,7 @@ class EndlessProducer:
         prior = sum(n for status, n in self.store.count_by_status().items() if status != "cancelled")
         for number in range(prior + 1, prior + count + 1):
             started = time.monotonic()
-            recent = self.store.recent_item_names(limit=150)
+            recent = self.store.recent_scripts(limit=150)
             ledger = [row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]]
             sub = None
             if pending_priority is not None:
@@ -111,8 +111,8 @@ class EndlessProducer:
             if sub:
                 log.info("Writing viewer-submitted deal #%d: %s ($%d)", sub.id, sub.item_name, sub.asking_price)
             script = self.writer.write_episode(
-                recent_items=recent,
-                recent_scripts=self.store.recent_scripts(),
+                recent_items=[row["item_name"] for row in recent],
+                recent_scripts=recent,
                 ledger_items=ledger,
                 requested_item=sub.item_name if sub else "",
                 requested_price=sub.asking_price if sub else None,
@@ -131,10 +131,31 @@ class EndlessProducer:
             written.append(script)
         return written
 
+    def rewrite_episode(self, episode_id: str) -> None:
+        """Regenerate an unstarted Studio slot without advancing the comedy cadence."""
+        previous = self.store.get_episode(episode_id)
+        if not previous or previous.status != "rewrite" or previous.submitted_by:
+            raise ValueError(f"Not a pending script replacement: {episode_id}")
+        active = self.settings.episodes_dir / episode_id
+        library = self.settings.library_dir
+        if active.exists() or active.is_symlink() or (library and (library / episode_id).exists()):
+            raise ValueError(f"Refusing to replace a script with existing assets: {episode_id}")
+        if self.spark_mode.configured and self.settings.spark_auto_switch:
+            self.spark_mode.switch_to(self.settings.spark_llm_mode)
+        recent = self.store.recent_scripts(limit=150)
+        script = self.writer.write_episode(
+            recent_items=[row["item_name"] for row in recent], recent_scripts=recent,
+            ledger_items=[row["item_name"] for row in self.store.shop_ledger()["inventory"][:10]],
+            comedic=bool(json.loads(previous.script_json).get("comedy_angle")), allow_fallback=False,
+        )
+        script.episode_id = episode_id
+        self.store.replace_pending_script(previous, script)
+        log.info("[%s] Replaced pending script with %s", episode_id, script.title)
+
     def render_episode(self, episode_id: str, *, skip_existing: bool = True) -> tuple[str, float]:
         """Render and compose one scripted episode into a broadcast MP4."""
         rec = self.store.get_episode(episode_id)
-        if not rec or rec.status == "retired":
+        if not rec or rec.status in ("retired", "rewrite"):
             raise ValueError(f"Episode not found: {episode_id}")
         script = EpisodeScript.from_dict(json.loads(rec.script_json))
 
@@ -191,6 +212,14 @@ class EndlessProducer:
                 write_metadata(work / "render-complete.json", {
                     "episode_id": episode_id, "duration_sec": dur, "bytes": video.stat().st_size,
                     "script_hash": script_hash, "video_hash": file_hash(video),
+                    # Capture render settings with the master. An episode's creation
+                    # time and the current environment cannot establish its version.
+                    "render_settings": {
+                        "backend": self.settings.video_backend,
+                        "mode": self.settings.video_mode,
+                        "video_lora": Path(self.settings.video_lora).name,
+                        "cast_audio_refine": cast_refinement_enabled(self.settings),
+                    },
                 })
             compose_sec = time.monotonic() - t_after_render
             timing = {

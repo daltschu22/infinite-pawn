@@ -80,10 +80,13 @@ class EpisodeScript:
     shots: list[ShotSpec] = field(default_factory=list)
     deal_type: str = "sale"
     comedy_angle: str = ""
+    script_review: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["shots"] = [shot.to_dict() for shot in self.shots]
+        if not self.script_review:
+            data.pop("script_review")
         return data
 
     @classmethod
@@ -99,6 +102,7 @@ class EpisodeScript:
             deal_closed=bool(raw["deal_closed"]),
             deal_type=str(raw.get("deal_type", "sale")),
             comedy_angle=str(raw.get("comedy_angle") or ""),
+            script_review=str(raw.get("script_review") or ""),
             customer_name=str(raw["customer_name"]),
             customer_occupation=str(raw["customer_occupation"]),
             customer_visual_prompt=str(raw["customer_visual_prompt"]),
@@ -123,7 +127,7 @@ class EpisodeRecord:
     appraised_value: int
     final_offer: int
     deal_closed: bool
-    status: str  # scripted | rendering | ready | failed
+    status: str  # scripted | rewrite | rendering | archiving | ready | retired | failed | cancelled
     script_json: str
     video_path: str = ""
     thumbnail_path: str = ""
