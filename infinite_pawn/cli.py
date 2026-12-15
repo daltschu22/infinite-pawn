@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 
@@ -29,6 +31,7 @@ from .server import create_app
 from .studio_jobs import StudioQueue, producer_lock
 from .studio_server import create_studio_app
 from .trainer import plan_lora, sync_and_train_lora
+from .writer import OPENAI_URL, EpisodeWriter, WriterAPIError
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -56,6 +59,12 @@ def main(argv: list[str] | None = None) -> int:
     p_write.add_argument("--by", default="", help="Submitted-by credit.")
     p_write.add_argument("--length", choices=("full", "short", "mixed"), default="", help="Override PAWN_EPISODE_LENGTH (full=2-2.5m, short=30-85s, mixed).")
     p_write.add_argument("--no-fallback", action="store_true", help="Fail instead of falling back if LLM is unreachable.")
+
+    preview = sub.add_parser("preview-openai", help="Generate one reviewed script via OpenAI, without queuing or rendering.")
+    preview.add_argument("--model", default="gpt-6.3-astra")
+    preview.add_argument("--comedy", action="store_true")
+    preview.add_argument("--item", default="", help="Optional item to use in the preview.")
+    preview.add_argument("--length", choices=("full", "short", "mixed"), default="full")
 
     p_render = sub.add_parser("render", help="Render one scripted episode (or the next queued one) into broadcast MP4.")
     p_render.add_argument("episode_id", nargs="?", default="", help="Episode ID (omit to render next queued script).")
@@ -169,6 +178,24 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(args.verbose)
 
     settings = Settings.from_env()
+    if args.cmd == "preview-openai":
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not key:
+            parser.error("preview-openai requires OPENAI_API_KEY")
+        # This path never constructs a producer, switches GPU mode or consumes a submission.
+        cfg = replace(settings, llm_model=args.model, llm_url=OPENAI_URL, llm_api_key=key,
+                      writer_lora="", episode_length=args.length)
+        writer = EpisodeWriter(cfg, load_show_bible(cfg.bible_path))
+        recent = Store(cfg.db_path, read_only=True).recent_scripts(150) if cfg.db_path.is_file() else []
+        try:
+            script = writer.write_episode(
+                requested_item=args.item.strip(), comedic=args.comedy, allow_fallback=False,
+                recent_items=[r["item_name"] for r in recent], recent_scripts=recent,
+            )
+        except WriterAPIError as exc:
+            parser.error(str(exc))
+        print(json.dumps({"requests": writer.openai_usage, "script": script.to_dict()}, ensure_ascii=False, indent=2))
+        return 0
     if args.cmd == "train-lora" and args.plan:
         _, report = plan_lora(settings.data_dir / "datasets" / args.name, size=args.size,
                               frame_sample=args.frame_sample, steps=args.steps, passes=args.passes)

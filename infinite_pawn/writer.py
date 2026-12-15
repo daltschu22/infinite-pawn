@@ -20,6 +20,34 @@ from .script_corpus import sample_real_deal_excerpts
 
 
 log = logging.getLogger(__name__)
+OPENAI_URL = "https://api.openai.com/v1"
+
+
+class WriterAPIError(RuntimeError):
+    """An API failure that cannot be corrected by generating a different story."""
+
+
+def _openai_draft_format(item: str) -> dict:
+    """Keep the approved premise intact. OpenAI strict schemas require every field."""
+    def obj(fields: dict) -> dict:
+        return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+    text = {"type": "string"}
+    number = {"type": "integer"}
+    shot = obj({
+        "index": number, "beat": text, "speaker": text, "dialogue": text, "action": text, "camera": text,
+        "new_price": {**number, "description": "Intermediate bid in whole dollars. Use 0 on all other lines."},
+    })
+    schema = obj({
+        "archetype": text, "title": text, "item_name": {**text, "enum": [item]}, "item_visual_prompt": text,
+        "asking_price": number, "appraised_value": number, "final_offer": number, "deal_closed": {"type": "boolean"},
+        "deal_type": {**text, "enum": ["sale", "loan"]}, "bumper_tagline": text,
+        "history_facts": {"type": "array", "items": text},
+        "customer_name": text, "customer_occupation": text, "customer_visual_prompt": text, "customer_voice": text,
+        "expert_name": text, "expert_credential": text, "expert_visual_prompt": text, "expert_voice": text,
+        "shots": {"type": "array", "items": shot},
+    })
+    return {"type": "json_schema", "json_schema": {"name": "pawn_episode", "schema": schema, "strict": True}}
 
 
 SYSTEM_PROMPT = """You are the head writer for "INFINITE PAWN" (besticandois.com), a sharp, deadpan American cable reality TV show inspired by Pawn Stars, set at "Gold & Aluminum Pawn" in Las Vegas, Nevada.
@@ -451,6 +479,8 @@ class EpisodeWriter:
     def __init__(self, settings: Settings, bible: dict[str, Any]):
         self.settings = settings
         self.bible = bible
+        self.openai = not settings.writer_lora and settings.llm_url == OPENAI_URL
+        self.openai_usage: list[dict] = []
 
     def _guest_fit(self, item: str, profiles: dict, headers: dict, question: str = "") -> dict[str, str]:
         """Screen familiar guests against an independently selected object and appraisal question."""
@@ -496,7 +526,7 @@ class EpisodeWriter:
         # The episode adapter tends to copy verbatim examples. Keep the full
         # duplicate check in code and leave old items out of its draft context.
         recent_block = "\n".join(f"- {name}" for name in recent_items[:120]) or "(none yet)"
-        if self.settings.writer_lora:
+        if self.settings.writer_lora or self.openai:
             recent_block = "The producer checks against the catalog. Keep the chosen object."
         ledger_block = "\n".join(f"- {name}" for name in ledger_items[:8]) or "(shelf is empty)"
 
@@ -611,7 +641,7 @@ class EpisodeWriter:
         )
 
         corpus_dir = self.settings.data_dir / "script_corpus"
-        real_excerpts = [] if comedic or self.settings.writer_lora else sample_real_deal_excerpts(
+        real_excerpts = [] if comedic or self.settings.writer_lora or self.openai else sample_real_deal_excerpts(
             corpus_dir, count=2, max_chars=750
         )
         style_reference_block = ""
@@ -974,12 +1004,32 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             options.setdefault("lora", [{"id": 0, "scale": 0.0}])
             options["chat_template_kwargs"] = {"enable_thinking": False}
             timeout = max(timeout, 60 + int(options["max_tokens"]) // 9)
+        elif self.openai:
+            # Reasoning models share their completion budget with the returned JSON.
+            options["max_completion_tokens"] = options.pop("max_tokens") + 1500
+            options.pop("temperature", None)
+            options["store"] = False
+            # JSON mode also requires an explicit instruction on short item and guest prompts.
+            if options["response_format"]["type"] == "json_object" and not any(
+                "json" in msg["content"].lower() for msg in options["messages"]
+            ):
+                options["messages"] = [*options["messages"], {"role": "user", "content": "Return only JSON."}]
+            if self.settings.llm_model.startswith(("gpt-5", "gpt-6", "o")):
+                options["reasoning_effort"] = "low"
+            timeout = max(timeout, 120)
         elif self.settings.llm_model == "spark":
             options["chat_template_kwargs"] = {"enable_thinking": False}
         else:
             options["reasoning_effort"] = "low"
         while True:
-            resp = requests.post(f"{self.settings.llm_url}/chat/completions", headers=headers, json=options, timeout=timeout)
+            resp = requests.post(f"{self.settings.llm_url}/chat/completions", headers=headers, json=options,
+                                 timeout=timeout, allow_redirects=not self.openai)
+            if self.openai and resp.status_code != 200:
+                try:
+                    error = resp.json().get("error") or {}
+                except ValueError:
+                    error = {}
+                raise WriterAPIError(f"OpenAI HTTP {resp.status_code} (code={error.get('code')}, param={error.get('param')})")
             if self.settings.writer_lora:
                 resp.raise_for_status()
                 break
@@ -992,6 +1042,15 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             resp.raise_for_status()
             break
         body = resp.json()
+        if self.openai:
+            usage = body.get("usage") or {}
+            self.openai_usage.append({
+                "model": body["model"], "input_tokens": usage.get("prompt_tokens", 0),
+                "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0),
+                "output_tokens": usage.get("completion_tokens", 0),
+            })
+            log.info("OpenAI response %s, %s input and %s output tokens", body["model"],
+                     usage.get("prompt_tokens"), usage.get("completion_tokens"))
         if self.settings.writer_lora and body.get("model") != self.settings.writer_lora:
             raise RuntimeError("Unexpected model returned a scriptwriter response")
         choice = body["choices"][0]
@@ -1117,7 +1176,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
 
     def _pitch_comedy(self, angle: str, recent: list[str], requested: str, notes: str,
                       headers: dict[str, str]) -> list[dict[str, str]]:
-        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora else recent[:20],
+        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora or self.openai else recent[:20],
                  "setting": "" if requested else random.choice(CUSTOMER_DEMOGRAPHICS),
                  "viewer_item": requested, "viewer_notes": notes}
         request = {
@@ -1216,7 +1275,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         pitched_item = ""
         choices = []
         if not comedic and consider_returning_guest and not requested_item:
-            avoid = [] if self.settings.writer_lora else (recent_items or [])[:40]
+            avoid = [] if self.settings.writer_lora or self.openai else (recent_items or [])[:40]
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
                 f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
@@ -1255,7 +1314,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                                                         self.bible["returning_experts"], headers)
                     user_prompt = self._build_user_prompt(
                         archetype=archetype, recent_items=recent_items or [],
-                        ledger_items=[] if self.settings.writer_lora else ledger_items or [],
+                        ledger_items=[] if self.settings.writer_lora or self.openai else ledger_items or [],
                         requested_item=requested_item, requested_price=requested_price, submitted_by=submitted_by,
                         notes=notes, pitched_item=pitched_item, guest_matches=guest_matches, comedic=comedic,
                     )
@@ -1285,6 +1344,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                             }, "required": ["archetype", "title", "item_name"], "additionalProperties": True},
                         }
                     log.info("Drafting with %s at scale 1 (attempt %d)", self.settings.writer_lora, attempt + 1)
+                elif self.openai and (requested_item or pitched_item):
+                    req_payload["response_format"] = _openai_draft_format(requested_item or pitched_item)
                 raw = self._request_json(req_payload, headers, timeout=180)
                 if len(raw.get("shots") or []) > len(archetype["beats"]) + 4:
                     raise ValueError("Keep the scene close to the supplied outline. Do not repeat beats.")
@@ -1387,6 +1448,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 script.script_review = "dialogue+comedy-v1" if script.comedy_angle else "dialogue-v1"
                 script.writer_lora = self.settings.writer_lora
                 return script
+            except WriterAPIError:
+                raise
             except Exception as exc:
                 last_exc = exc
                 if isinstance(exc, OverflowError):
