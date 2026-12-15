@@ -139,11 +139,19 @@ _PRICE = r"(?:\[PRICE\]|\$\d+(?:,\d{3})*(?:\.\d+)?)"
 _ADJACENT_AMOUNT = re.compile(
     rf"{_PRICE}[\s:()–—-]+{_NUMBER}\b|\b{_NUMBER}[\s:()–—-]+{_PRICE}", re.I
 )
-_UNPLANNED = re.compile(
-    rf"(?:^|[.!?,]\s+|\b(?:do|pay|offer|offered me|take|accept|decline|refuse|lend|give you|asking|go to|"
-    rf"go up to|worth|make it|meet at|settle for|at|give|go|to|want|need|is|than)\s+)"
+_SPOKEN_AMOUNT = (
     rf"(?:a |the )?{_NUMBER}(?:[- ](?:and )?{_NUMBER})*(?=[.!?,]|['’]s\b|$| "
-    rf"(?:cash|firm|today|for|on it|right now|and we|is more|is less|is too much|is too low)\b)", re.I
+    rf"(?:cash|firm|today|for|on it|right now|and we|is more|is less|is too much|is too low)\b)"
+)
+# A confessional can contradict a locked bid, even without a negotiation beat.
+# Limit the broader check to offer lines so dates and counts survive elsewhere.
+_EXPLICIT_BID = re.compile(
+    rf"\b(?:pay|offer|offered me|accept|decline|lend|give you|asking(?: for)?|go up to|worth|settle for|"
+    rf"(?:sell|buy|take|trade)(?: it| this| that)? for|(?:higher|lower) than)\s+{_SPOKEN_AMOUNT}", re.I
+)
+_UNPLANNED = re.compile(
+    rf"(?:^|[.!?,]\s+|\b(?:do|take|refuse|go to|make it|meet at|at|give|go|to|want|need|is|than)\s+)"
+    rf"{_SPOKEN_AMOUNT}", re.I
 )
 
 _SMALL = {word: n for n, word in enumerate(
@@ -222,7 +230,7 @@ def spoken_line(slot: Line, text: str, expert_name: str = "") -> str:
     check_delivery(slot.beat, text, expert_name)
     if slot.speaker == "expert" and re.search(r"\b(?:I|we)(?:'ll|’ll| will| can| would) (?:give you|offer|pay you|buy it)\b", text, re.I):
         raise ValueError("the specialist must appraise the item, not buy it")
-    if slot.purpose and _UNPLANNED.search(rest):
+    if _EXPLICIT_BID.search(rest) or (slot.purpose and _UNPLANNED.search(rest)):
         raise ValueError("unplanned spoken bid")
     if not re.search(r"\w", rest):
         raise ValueError("give a spoken response")
