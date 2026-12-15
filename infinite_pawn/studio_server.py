@@ -29,7 +29,7 @@ from .backends import cast_refinement_enabled
 from .config import Settings, load_show_bible
 from .db import Store
 from .render_timing import clip_save_times, render_started_at, shot_pace
-from .renderer import frames_for_dialogue_ref2va
+from .shot_timing import frames_for_dialogue_ref2va
 from .spark_mode import SparkModeClient
 from .studio_jobs import StudioQueue, producer_processes
 from .studio_traffic import station_traffic

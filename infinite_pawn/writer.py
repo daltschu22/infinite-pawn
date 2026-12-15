@@ -12,11 +12,12 @@ from typing import Any
 
 import requests
 
-from . import comedy, negotiation
+from . import comedy, negotiation, video_review
 from .config import Settings, nearest_valid_frames
 from .dialogue import recent_patterns
 from .models import EpisodeScript, ShotSpec
 from .script_corpus import sample_real_deal_excerpts
+from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
 
 
 log = logging.getLogger(__name__)
@@ -155,7 +156,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("walk_in", "customer", "Customer sets the vintage mechanical/electronic/musical item on the counter and pitches what it does + asking price."),
             ("customer_confessional", "customer", "Customer confessional bragging about its rarity and insisting it still works great."),
             ("brick_test_call", "brick", "Brick refuses to talk numbers until they actually test it out right now."),
-            ("live_demo", "chumbo", "Chumbo eagerly tests or operates the vintage gadget/instrument at the counter with deadpan enthusiasm."),
+            ("live_demo", "chumbo", "Chumbo reports what happened when he tried the item, with deadpan enthusiasm."),
             ("brick_confessional", "brick", "Brick confessional reacting to how the live test went and calculating resale value."),
             ("haggle_open", "brick", "Brick throws out his opening cash offer now that they know how it works."),
             ("customer_counter", "customer", "Customer tries to bump Brick up a bit after the working demo."),
@@ -199,7 +200,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
     },
 ]
 
-# Full TV-length episode archetypes (15 to 18 shots, ~2–2.5 minutes) — default via PAWN_EPISODE_LENGTH=full
+# Full-length story outlines. The writer can add exchanges to fit the edit clock.
 EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
     {
         "id": "classic_expert_full",
@@ -231,7 +232,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "counter_haggle_full",
         "weight": 20,
         "uses_expert": False,
-        "description": "FULL 2-MINUTE MULTI-ROUND COUNTER HAGGLE (16 shots, ~2m05s). NO EXPERT. Brick knows the history cold, Pops & Chumbo chime in, and the negotiation goes four real rounds across the glass counter.",
+        "description": "Counter haggle without an expert. Brick knows the history cold. Pops and Chumbo chime in as the negotiation develops.",
         "beats": [
             ("walk_in", "customer", "Customer sets the vintage piece on the glass counter, explains what it is, and names their asking price."),
             ("customer_confessional", "customer", "Customer confessional sharing the backstory and what number they really hope to walk out with."),
@@ -255,7 +256,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "test_drive_demo_full",
         "weight": 16,
         "uses_expert": False,
-        "description": "FULL 2.2-MINUTE LIVE-DEMO SEGMENT (17 shots, ~2m15s). Functional vintage gadget, instrument, or mechanical curiosity — Brick insists on testing it live with Chumbo before multi-round haggling.",
+        "description": "A test of a vintage gadget, instrument or mechanical curiosity changes what the shop will pay. Let the staff describe what they noticed.",
         "beats": [
             ("walk_in", "customer", "Customer puts the functional vintage machine/instrument/gadget on the counter and names their asking price."),
             ("customer_confessional", "customer", "Customer confessional bragging about how rare it is and swearing it still works great."),
@@ -263,7 +264,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("customer_story", "customer", "Customer explains how they acquired it and what still works."),
             ("brick_test_call", "brick", "Brick refuses to talk numbers until they actually fire it up and test it live right now."),
             ("chumbo_confessional", "chumbo", "Chumbo confessional thrilled to test it out and hoping he doesn't accidentally break it."),
-            ("live_demo", "chumbo", "Chumbo eagerly operates or demonstrates the vintage item at the counter with deadpan enthusiasm."),
+            ("live_demo", "chumbo", "Chumbo reports a specific result from trying the item."),
             ("live_demo_react", "brick", "Brick reacts to how the live test went — impressed or spotting a quirk that affects value."),
             ("pops_intervenes", "pops", "Pops walks over grumbling about Chumbo messing with pricey merchandise."),
             ("brick_confessional", "brick", "Brick confessional factoring the working demo into his cash offer."),
@@ -280,7 +281,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "chumbo_solo_chaos_full",
         "weight": 15,
         "uses_expert": False,
-        "description": "FULL 2-MINUTE CHUMBO COUNTER CHAOS (16 shots, ~2m05s). Chumbo works the counter solo, gets way too hyped, Pops shuts it down, and Brick takes over a full haggle.",
+        "description": "Chumbo works the counter solo and gets carried away. Pops intervenes and Brick takes over the haggle.",
         "beats": [
             ("walk_in", "customer", "Customer brings an eye-catching item up to Chumbo solo at the counter with a steep asking price."),
             ("customer_confessional", "customer", "Customer confessional hoping dealing with Chumbo means getting top dollar."),
@@ -304,7 +305,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "three_way_family_showdown_full",
         "weight": 13,
         "uses_expert": False,
-        "description": "FULL 2-MINUTE FAMILY SHOWDOWN (16 shots, ~2m05s). Pops genuinely loves a classic piece from his era, Chumbo hypes it, Brick defends the budget, and everyone clashes during the haggle.",
+        "description": "Pops genuinely loves a classic piece from his era. Chumbo hypes it, Brick defends the budget, and everyone clashes during the haggle.",
         "beats": [
             ("walk_in", "customer", "Customer brings a classic vintage artifact to the counter and states a steep asking price."),
             ("customer_confessional", "customer", "Customer confessional sharing its history and hoping the shop recognizes its rarity."),
@@ -328,7 +329,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "id": "pawn_loan_full",
         "weight": 12,
         "uses_expert": False,
-        "description": "FULL 2-MINUTE VEGAS PAWN LOAN (15 shots, ~1m55s). Customer does NOT want to sell — they want a short-term collateral pawn loan on a prized piece and negotiate hard on loan terms.",
+        "description": "The customer wants a short-term pawn loan on a prized piece and negotiates hard on loan terms.",
         "beats": [
             ("walk_in", "customer", "Customer sets a prized heirloom on the counter and says they want a short-term pawn loan, not to sell."),
             ("customer_confessional", "customer", "Customer explains why they need quick Vegas cash tonight and swear they're coming back for it."),
@@ -482,6 +483,7 @@ class EpisodeWriter:
         self.settings = settings
         self.bible = bible
         self.openai = not settings.writer_lora and settings.llm_url == OPENAI_URL
+        self.ref2va = uses_ref2va(settings)
         self.openai_effort = openai_effort
         self.openai_usage: list[dict] = []
 
@@ -669,6 +671,11 @@ class EpisodeWriter:
             if is_instant_pass:
                 outcome_hint = "The shop spots a reproduction and passes. Offer zero and leave the deal open."
         staff = "\n".join(f"- {key}: {person['name']}. {person['role']}" for key, person in random.sample(list(cast.items()), len(cast)))
+        pacing = f"Stay near {len(shots_schema)} shots."
+        if self.ref2va:
+            if archetype in EPISODE_ARCHETYPES_FULL:
+                pacing = video_review.FULL
+            pacing += "\n" + video_review.STAGING
         return f"""Write one complete episode of INFINITE PAWN using outline: **{_outline(archetype['id'])}**
 Story outline: {_outline(archetype['description'])}
 {premise_instruction}
@@ -682,7 +689,8 @@ Use whoever would naturally handle this deal. Any of the staff can take the lead
 Let the seller's object and the shop's offer carry the conversation. The speaker assignments and cuts below
 are suggestions. Keep the walk-in, the decision and any requested specialist visit. Skip banter, extra
 counteroffers or a confessional when they add nothing.
-The customer speaks first and last. Stay near {len(shots_schema)} shots. When an earlier shop bid or seller counter improves the story,
+The customer speaks first and last. {pacing}
+When an earlier shop bid or seller counter improves the story,
 include "new_price" in that shot as a whole dollar amount. Let earlier shop bids rise toward the final_offer,
 seller counters fall toward it. The shop makes the last offer. Make the seller's decision unmistakable.
 Use JSON integer values for asking_price, appraised_value, final_offer and new_price. No currency signs or words in these fields. Put the money in the fields,
@@ -959,7 +967,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     chyron_title=chyron_title,
                     chyron_subtitle=chyron_subtitle,
                     chyron_badge=chyron_badge,
-                    frames=default_frames,
+                    frames=frames_for_dialogue_ref2va(dialogue) if self.ref2va else default_frames,
                     sting_before=cfg["sting_before"],
                 )
             )
@@ -1077,12 +1085,17 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         brief = {k: raw.get(k) for k in ("item_name", "customer_name", "expert_name", "deal_type",
                                            "asking_price", "appraised_value", "final_offer", "deal_closed")}
         brief["direction"] = history
+        # Internal cast keys can differ from the names the audience hears.
+        names = {key: actor["name"] for key, actor in self.bible["cast"].items()}
+        brief["on_screen_names"] = names
         expert_name = str(raw.get("expert_name") or "")
         instructions = comedy.EDIT if comedic else (
             "Edit this pawn shop conversation for natural, relaxed American speech. Keep the concrete details. "
             "The customer is selling or borrowing. Shop staff buy or lend. On a loan the customer keeps ownership. "
             "Respect the deal outcome. Use everyday language and let the item drive the bargaining."
         )
+        instructions += "\nUse the on-screen names when addressing staff. Keep internal role keys out of dialogue."
+        instructions += "\n" + (video_review.EDIT if self.ref2va else "Keep most lines to 8–14 words.")
         instructions += "\n" + negotiation.RULES
         pending = repairs or {line.index: "edit dialogue" for line in plan}
         if repairs:
@@ -1148,7 +1161,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 role = "You are the customer, asking the shop for money."
             else:
                 role = "You work at the shop and decide what you can pay or lend."
-            context = {"item": raw["item_name"], "speaker": slot.speaker, "purpose": slot.purpose or slot.beat,
+            context = {"item": raw["item_name"], "speaker": names.get(slot.speaker, slot.speaker),
+                       "purpose": slot.purpose or slot.beat,
                        "transaction": raw.get("deal_type", "sale"), "accepted": raw["deal_closed"]}
             if index > 1:
                 context["respond_to"] = raw["shots"][index - 2]["dialogue"]
@@ -1188,7 +1202,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                  "viewer_item": requested, "viewer_notes": notes}
         request = {
             "model": self.settings.llm_model, "temperature": 0.95, "max_tokens": 1350,
-            "messages": [{"role": "system", "content": comedy.PITCH},
+            "messages": [{"role": "system", "content": comedy.PITCH + ("\n" + video_review.ITEM if self.ref2va else "")},
                          {"role": "user", "content": json.dumps(brief)}],
         }
         if self.settings.writer_lora:
@@ -1238,6 +1252,32 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             comedy.check_review(result, script)
         log.info("Dialogue review passed for %s: %s", script.title, str(result["reason"])[:250])
 
+    def _review_video(self, script: EpisodeScript, raw: dict, headers: dict, full: bool) -> EpisodeScript:
+        # Two cheap, staging-only passes can save a complete rewrite. Always check the final edits.
+        for attempt in range(3):
+            brief = video_review.brief(script, full)
+            result = self._request_json({
+                "model": self.settings.llm_model, "temperature": 0.1, "max_tokens": 1800,
+                "messages": [{"role": "system", "content": video_review.REVIEW},
+                             {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}],
+            }, headers, timeout=120)
+            fixes = video_review.staging_fixes(result, len(script.shots))
+            if not fixes:
+                script.estimated_duration_sec = brief["estimated_seconds"]
+                script.video_review = "ref2va-v1"
+                log.info("Video review passed for %s (%s seconds): %s",
+                         script.title, script.estimated_duration_sec, result["reason"][:300])
+                return script
+            if attempt == 2:
+                break
+            log.info("Simplifying staging in %s, shots %s", script.title, sorted(fixes))
+            for index, (action, camera) in fixes.items():
+                raw["shots"][index - 1].update(action=action, camera=camera)
+            # Rebuild the keyframe prompts too. The director cannot change the approved words or terms.
+            script = self._hydrate_episode(raw, submitted_by=script.submitted_by, requested_price=script.asking_price,
+                                           episode_id=script.episode_id, comedy_angle=script.comedy_angle)
+        raise ValueError(f"Staging still needs work. {result['reason'][:450]}")
+
     def _check_cast(self, shots: list[dict], guest: str, uses_expert: bool) -> None:
         """The dialogue editor cannot change shot order, casting, or the specialist visit."""
         staff = self.bible["cast"]
@@ -1270,6 +1310,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
     ) -> EpisodeScript:
         """Generate a full structured episode script via the configured OpenAI-compatible LLM."""
         archetype = _choose_archetype(archetype_id, episode_length=self.settings.episode_length)
+        full = archetype in EPISODE_ARCHETYPES_FULL
         comedy_angle = _choose_comedy_angle(recent_scripts or []) if comedic else ""
         headers = {"Content-Type": "application/json"}
         if self.settings.llm_api_key:
@@ -1287,6 +1328,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
                 f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
                 f"Recent items to avoid duplicating: {json.dumps(avoid)}. "
+                f"{video_review.ITEM if self.ref2va else ''} "
                 'Return only {"item_name":"a concrete, distinctive item name under 65 characters"}.'
             )
             try:
@@ -1355,7 +1397,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 elif self.openai and (requested_item or pitched_item):
                     req_payload["response_format"] = _openai_draft_format(requested_item or pitched_item)
                 raw = self._request_json(req_payload, headers, timeout=180)
-                if len(raw.get("shots") or []) > len(archetype["beats"]) + 4:
+                shot_limit = video_review.MAX_FULL_SHOTS if self.ref2va and full else len(archetype["beats"]) + 4
+                if len(raw.get("shots") or []) > shot_limit:
                     raise ValueError("Keep the scene close to the supplied outline. Do not repeat beats.")
                 if len(raw.get("shots") or []) < 4:
                     raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
@@ -1440,6 +1483,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                                                comedy_angle=comedy_angle)
                 if len(script.shots) != len(raw["shots"]):
                     raise ValueError("Give every shot distinct dialogue")
+                if self.ref2va:
+                    video_review.duration(script, full)
                 try:
                     self._review_episode(script, headers, plan)
                 except negotiation.DialogueRejected as exc:
@@ -1453,6 +1498,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                         raise ValueError("A revision lost a line of dialogue")
                     script = revised
                     self._review_episode(script, headers, plan)
+                if self.ref2va:
+                    script = self._review_video(script, raw, headers, full)
                 script.script_review = "dialogue+comedy-v1" if script.comedy_angle else "dialogue-v1"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:

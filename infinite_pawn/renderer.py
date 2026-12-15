@@ -20,10 +20,10 @@ from .backends.spark_studio import SparkStudioBackend
 from .compositor import probe_duration
 from .config import Settings, nearest_valid_frames
 from .db import Store
-from .dialogue import spoken_words
 from .media_checks import check_media, file_hash
 from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
+from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
 from .spark_mode import SparkModeClient
 
 
@@ -78,15 +78,6 @@ def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -
                 and abs(float(audio["duration"]) - float(video["duration"])) < (1.7 if grid > 1 else 0.8))
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return False
-
-
-def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = 90, max_frames: int = 243) -> int:
-    """Compute a tight 17n+5 frame count matching natural English speech pace (~3.25 words/sec + 0.35s breath)
-    so MiniMax H3 Ref2VA never has excess dead air that causes pre-speech mumbling or word repetitions."""
-    words = max(4, spoken_words(dialogue))
-    est_sec = max(3.6, min(9.8, (words / 3.25) + 0.35))
-    wanted = max(min_frames, min(max_frames, round(est_sec * 24.0)))
-    return nearest_valid_frames(wanted)
 
 
 def frames_for_audio_duration(audio_s: float, *, min_frames: int = 90, max_frames: int = 362) -> int:
@@ -287,9 +278,7 @@ class EpisodeRenderer:
         """
         # Only generate Show Bible fallback sets/cast plates if we actually need them (skip in pure ref/stills mode when stills exist)
         use_comfy_video = self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
-        use_ref2va = self.settings.video_mode in ("ref2va_turbo", "ref2va_full") or (
-            self.settings.video_backend == "comfyui" and not use_comfy_video
-        )
+        use_ref2va = uses_ref2va(self.settings)
         uses_external_voice = use_ref2va or use_comfy_video
         real_plates_dir = self.settings.bible_assets_dir / "real_plates"
         has_real_plates = (

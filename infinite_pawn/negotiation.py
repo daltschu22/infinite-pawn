@@ -125,7 +125,7 @@ No other cash amounts or price tags. No digits or spelled-out money for the nego
 The customer cannot accept or refuse until AFTER the final shop offer. The viewer must hear the decision in the
 customer's own words. A joke or anecdote alone won't settle the deal. If the shop passes, nobody gets paid.
 Preserve motives and the agreed result. If there is no amount, use a concrete detail, question or reaction.
-Never leave a dangling reference to an unnamed amount. No speaker labels. Keep most lines to 8-14 words.
+Never leave a dangling reference to an unnamed amount. No speaker labels.
 Return a flat JSON object of shot numbers to dialogue strings, e.g. {"1":"I'd take [PRICE] for the pair.","2":"Where's the other one?"}."""
 
 

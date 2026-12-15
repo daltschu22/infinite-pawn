@@ -91,7 +91,7 @@ class Settings:
     llm_model: str = "spark"
     llm_api_key: str = field(default="", repr=False)
     writer_lora: str = ""  # Optional managed Qwen3-14B script adapter, without the .gguf suffix
-    episode_length: str = "full"  # full (2-2.5 min, 15-18 shots) | short (30-85s, 4-10 shots) | mixed
+    episode_length: str = "full"  # full (Ref2VA targets 90–120s) | short | mixed
 
     # Video/image backend ("spark_studio" or "comfyui")
     video_backend: str = "spark_studio"

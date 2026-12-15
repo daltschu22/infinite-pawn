@@ -19,6 +19,7 @@ from .db import Store
 from .media_checks import FPS, SEGMENT_FRAMES, check_media, picture_frames, streams
 from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
+from .shot_timing import BUMPER_FRAMES, CARD_FRAMES
 
 
 log = logging.getLogger(__name__)
@@ -419,7 +420,6 @@ def render_history_fact_card(
     return output_path
 
 
-BUMPER_FRAMES = round(2.6 * FPS)
 BUMPER_DURATION = BUMPER_FRAMES / FPS
 
 
@@ -660,8 +660,8 @@ class EpisodeCompositor:
             cursor += frames
             if position == middle:
                 if fact_card_mp4:
-                    segments.append((fact_card_mp4, 3 * FPS))
-                    cursor += 3 * FPS
+                    segments.append((fact_card_mp4, CARD_FRAMES))
+                    cursor += CARD_FRAMES
                 transition = (cursor - BUMPER_FRAMES) / FPS
 
         # Keep the exact score transition for future remixes without individual cuts.

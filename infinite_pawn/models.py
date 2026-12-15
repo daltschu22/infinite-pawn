@@ -84,6 +84,8 @@ class EpisodeScript:
     writer_lora: str = ""
     writer_model: str = ""
     writer_effort: str = ""
+    video_review: str = ""
+    estimated_duration_sec: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -96,6 +98,10 @@ class EpisodeScript:
             data.pop("writer_model")
         if not self.writer_effort:
             data.pop("writer_effort")
+        if not self.video_review:
+            data.pop("video_review")
+        if not self.estimated_duration_sec:
+            data.pop("estimated_duration_sec")
         return data
 
     @classmethod
@@ -115,6 +121,8 @@ class EpisodeScript:
             writer_lora=str(raw.get("writer_lora") or ""),
             writer_model=str(raw.get("writer_model") or ""),
             writer_effort=str(raw.get("writer_effort") or ""),
+            video_review=str(raw.get("video_review") or ""),
+            estimated_duration_sec=float(raw.get("estimated_duration_sec") or 0),
             customer_name=str(raw["customer_name"]),
             customer_occupation=str(raw["customer_occupation"]),
             customer_visual_prompt=str(raw["customer_visual_prompt"]),

@@ -19,7 +19,7 @@ def repeated(text: str, recent: list[str]) -> bool:
 
 
 DRAFT = """Write an absurd, deadpan episode of Infinite Pawn, a Las Vegas pawn shop show.
-Write for the ear. Every spoken line has one purpose and usually takes under 12 words. Keep it clean.
+Write for the ear. Every spoken line has one purpose. Keep it clean. Let punchlines land in a few words.
 Let the most embarrassing details slip out through questions. Do not narrate the story, show it through dialogue.
 Make the transaction possible and clear. Use the seller's ask in the opening and the actual decision at the end.
 Give the shop a reason to pay less than resale value. Tie the price to the predicament.
@@ -114,7 +114,7 @@ Preserve the speakers' distinct motives. Never smooth a weird but coherent answe
 Replace generic haggling with bargaining that could only happen over this particular item.
 Fix contradictions, price errors and unclear pronouns. Preserve the exact agreed outcome, speakers and shot indexes.
 Use plain spoken American English. No speaker labels, stage directions, laugh cues or explanations in speech.
-Keep short replies short. Aim for 8 to 14 words per line."""
+Keep short replies short."""
 
 
 REVIEW = """You are deciding whether to spend a render on a comedy episode. Read only the numbered spoken dialogue.
