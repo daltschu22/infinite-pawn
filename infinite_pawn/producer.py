@@ -144,7 +144,7 @@ class EndlessProducer:
                 requested_price=sub.asking_price if sub else None,
                 submitted_by=sub.submitted_by if sub else "",
                 notes=sub.notes if sub else "",
-                comedic=number % 3 == 0,
+                comedic=number % 3 != 0,
                 allow_fallback=allow_fallback,
             )
             self.store.save_script(script, studio_batch_id=studio_batch_id)
