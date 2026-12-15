@@ -96,7 +96,10 @@ def plan(raw: dict, cast: dict) -> list[Line]:
             # Keep voluntary price turns and their ordering. If a proposed bid
             # would cross the final price, pick an affordable step inside the gap.
             try:
-                proposal = int(cash_number(shot.get("new_price", 0)))
+                if "new_price" in shot:
+                    proposal = int(cash_number(shot["new_price"]))
+                else:
+                    proposal = _draft_bid(str(shot.get("dialogue", "")))
             except (ValueError, OverflowError):
                 proposal = 0
             if proposal > 0:
@@ -128,17 +131,61 @@ Return a flat JSON object of shot numbers to dialogue strings, e.g. {"1":"I'd ta
 # Preserve counts and years ("fourteen grooms", "made in 1968"). A bare
 # bid at a sentence boundary or after an offer verb is a different matter.
 _MONEY = re.compile(r"[$£€]|\b(?:dollars?|bucks?|cents?)\b", re.I)
-_NUMBER = (r"(?:\d[\d,]*|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
-           r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
-           r"seventy|eighty|ninety|hundred|thousand|million|grand)")
+_WORD_NUMBER = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+                r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|"
+                r"seventy|eighty|ninety|hundred|thousand|million|grand)")
+_NUMBER = rf"(?:\d[\d,]*|{_WORD_NUMBER})"
 _PRICE = r"(?:\[PRICE\]|\$\d+(?:,\d{3})*(?:\.\d+)?)"
 _ADJACENT_AMOUNT = re.compile(
     rf"{_PRICE}[\s:()–—-]+{_NUMBER}\b|\b{_NUMBER}[\s:()–—-]+{_PRICE}", re.I
 )
 _UNPLANNED = re.compile(
-    rf"(?:^|[.!?,]\s+|\b(?:do|pay|offer|take|lend|give you|asking|go to|go up to|worth|make it|meet at|settle for|at|give|go|to|want|need|is|than)\s+)"
-    rf"(?:a )?{_NUMBER}(?:[- ](?:and )?{_NUMBER})*(?=[.!?,]|['’]s\b|$| (?:cash|firm|today|for|right now|and we)\b)", re.I
+    rf"(?:^|[.!?,]\s+|\b(?:do|pay|offer|offered me|take|accept|decline|refuse|lend|give you|asking|go to|"
+    rf"go up to|worth|make it|meet at|settle for|at|give|go|to|want|need|is|than)\s+)"
+    rf"(?:a |the )?{_NUMBER}(?:[- ](?:and )?{_NUMBER})*(?=[.!?,]|['’]s\b|$| "
+    rf"(?:cash|firm|today|for|on it|right now|and we|is more|is less|is too much|is too low)\b)", re.I
 )
+
+_SMALL = {word: n for n, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen".split()
+)}
+_SMALL.update({word: n * 10 for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)})
+_BID = re.compile(
+    rf"\b(?:do(?: is)?|offer(?:ed me| you)?|give you|take|pay|lend|stretch to|settle for|go(?: up)? to|"
+    rf"meet you at|asking|want|need)\s+"
+    rf"(?P<amount>\$?\d+(?:,\d{{3}})*(?:\.\d{{1,2}})?|{_WORD_NUMBER}(?:[ -](?:and )?{_WORD_NUMBER})*)"
+    rf"(?=$|[!?]|[.,](?!\d)| [—–]| (?:dollars?|bucks?|cash|firm|today|for|on it|right now|and we)\b)", re.I
+)
+_NEGATED = re.compile(r"\b(?:can't|cannot|couldn't|won't|wouldn't|don't|not|never)\s+(?:(?:gonna|going to)\s+)?$", re.I)
+
+
+def _draft_bid(dialogue: str) -> int:
+    """Recover an omitted intermediate bid only on price turns with an explicit offer verb."""
+    dialogue = dialogue.replace("’", "'")
+    bids = [m for m in _BID.finditer(dialogue) if not _NEGATED.search(dialogue[:m.start()])]
+    if not bids:
+        return 0
+    amount = bids[-1]["amount"].lower()
+    if amount[0].isdigit() or amount.startswith("$"):
+        return int(cash_number(amount))
+    total = subtotal = previous = 0
+    for word in amount.replace("-", " ").split():
+        if word == "hundred" and 0 < subtotal < 100:
+            subtotal *= 100
+            previous = 0
+        elif word in {"thousand", "grand"} and subtotal and not total:
+            total, subtotal = total + subtotal * 1000, 0
+            previous = 0
+        elif word in _SMALL:
+            # Don't guess whether “three fifty” means 350 or 3.50.
+            if previous and not (previous >= 20 and _SMALL[word] < 10):
+                return 0
+            previous = _SMALL[word]
+            subtotal += previous
+        elif word != "and":
+            return 0
+    return total + subtotal if total + subtotal >= 10 else 0
 
 
 def check_delivery(beat: str, text: str, expert_name: str = "") -> None:
@@ -219,6 +266,7 @@ Flag a specialist appearing without the shop asking for help or introducing them
 unidentified person when that makes an exchange nonsensical. Read spoken amounts including 'three-fifty'.
 Separate negotiation from dates, quantities, appraisals and
 unrelated costs. A shop may ask a specialist about a separate resale. For loans the shop holds collateral.
-Check the actual decision after the last offer. The customer can agree at the counter and use the exit
+Check the actual decision after the last offer. Taking the item home to think about it counts as declining
+today's offer. The customer can agree at the counter and use the exit
 interview for a different thought. Reject role reversals or contradictory outcomes. Verify the line numbers
 and arithmetic before deciding. If the exchange makes sense, accept it."""

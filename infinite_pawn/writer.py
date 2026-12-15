@@ -1022,24 +1022,32 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         if repairs:
             brief["review"] = repairs
             instructions += ("\nFix the issues in review. Return only the numbered lines in edit_only. "
+                             "Follow each line's purpose. If amount is null, leave out all prices, "
+                             "including any figures quoted in the review. "
                              "The remaining dialogue will be used verbatim. Keep the original story.")
         for attempt in range(2):
             brief["scene"] = [dict(asdict(line), draft=shot.get("dialogue", ""))
                               for line, shot in zip(plan, raw["shots"])]
-            if attempt:
-                # A previously invented price is a particularly strong anchor.
-                # Generate a fresh reaction from the adjoining lines instead.
-                for line in brief["scene"]:
-                    if (line["index"] in pending and line["amount"] is None and not line["purpose"]
-                            and "shorten" not in pending[line["index"]]):
-                        line["draft"] = "Respond without mentioning money. Use a specific detail of this object."
+            # Don't send the rejected bid or decision back as a line to imitate.
+            # The fixed plan and the surrounding conversation supply its context.
+            for line in brief["scene"]:
+                idx = line["index"]
+                if idx in pending and (repairs or (attempt and "shorten" not in pending[idx])):
+                    line["draft"] = ""
             brief["edit_only"] = pending
-            answer = self._request_json({
+            request = {
                 "model": self.settings.llm_model, "temperature": 0.55 if not attempt else 0.2,
                 "max_tokens": 2400,
                 "messages": [{"role": "system", "content": instructions},
                              {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}],
-            }, headers, timeout=120)
+            }
+            if self.settings.writer_lora and (attempt or repairs):
+                fields = {str(i): {"type": "string"} for i in pending}
+                request["response_format"] = {
+                    "type": "json_object", "schema": {"type": "object", "properties": fields,
+                    "required": list(fields), "additionalProperties": False},
+                }
+            answer = self._request_json(request, headers, timeout=120)
             errors = {}
             for index in pending:
                 slot = plan[index - 1]
@@ -1076,6 +1084,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 role = "You work at the shop and decide what you can pay or lend."
             context = {"item": raw["item_name"], "speaker": slot.speaker, "purpose": slot.purpose or slot.beat,
                        "transaction": raw.get("deal_type", "sale"), "accepted": raw["deal_closed"]}
+            if index > 1:
+                context["respond_to"] = raw["shots"][index - 2]["dialogue"]
             if repairs:
                 context["review"] = repairs[index]
             answer = self._request_json({
@@ -1095,6 +1105,10 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     dialogue = negotiation.spoken_line(slot, text, expert_name)
                 except ValueError as exc:
                     pending[index] = str(exc)
+                    continue
+                if any(dialogue.casefold() == str(shot.get("dialogue", "")).strip().casefold()
+                       for shot in raw["shots"] if shot["index"] != index):
+                    pending[index] = "line already used"
                     continue
                 raw["shots"][index - 1]["dialogue"] = dialogue
                 break
