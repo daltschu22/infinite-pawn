@@ -38,9 +38,14 @@ No technical explanations, collector trivia, talking objects or supernatural pow
 A real shop can pay real money for the physical object. The reveal gives someone a VERY specific reason to pay less,
 pay more, or walk away. Everyone takes it seriously. Keep each scene short enough to tell a friend on the phone.
 If given a viewer item keep it exactly and vary the human stories. Otherwise use three wildly different objects.
-Return only JSON. Keep each pitch under 60 words.
+The buyer's question and the seller's answer are two separate spoken lines. Let the seller reveal
+the worst part like it's perfectly reasonable. Give the buyer a practical reason to change the terms
+because of that answer. A reaction, an interesting backstory or a surprised face is not a consequence.
+Return only JSON. Keep each pitch under 70 words.
 {"pitches":[{"item_name":"thing on the counter, under 60 characters","hook":"seller opening line",
-"exchange":"direct dialogue of an actual question and its unexpected answer","consequence":"why this changes the deal"}]}"""
+"question":"shop's question","answer":"seller's unexpected answer","consequence":"what changes in the offer and why"}]}"""
+
+PITCH_FIELDS = ("item_name", "hook", "question", "answer", "consequence")
 
 
 class StoryRejected(ValueError):
@@ -74,11 +79,11 @@ def usable_pitches(result: dict, requested: str, recent: list[str]) -> list[dict
         for candidate in pitches:
             if not isinstance(candidate, dict):
                 continue
-            pitch = {k: value.strip() for k in ("item_name", "hook", "exchange", "consequence")
+            pitch = {k: value.strip() for k in PITCH_FIELDS
                      if isinstance(value := candidate.get(k), str) and value.strip()}
             if requested:
                 pitch["item_name"] = requested
-            if len(pitch) == 4 and (requested or not similar_item(pitch["item_name"], avoid)):
+            if len(pitch) == len(PITCH_FIELDS) and (requested or not similar_item(pitch["item_name"], avoid)):
                 choices.append(pitch)
                 avoid.append(pitch["item_name"])
     if not choices:

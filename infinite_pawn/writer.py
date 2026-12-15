@@ -1120,49 +1120,73 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora else recent[:20],
                  "setting": "" if requested else random.choice(CUSTOMER_DEMOGRAPHICS),
                  "viewer_item": requested, "viewer_notes": notes}
-        result = self._request_json({
+        request = {
             "model": self.settings.llm_model, "temperature": 0.95, "max_tokens": 1350,
             "messages": [{"role": "system", "content": comedy.PITCH},
                          {"role": "user", "content": json.dumps(brief)}],
-        }, headers, timeout=90)
+        }
+        if self.settings.writer_lora:
+            pitch = {"type": "object", "properties": {k: {"type": "string"} for k in comedy.PITCH_FIELDS},
+                     "required": list(comedy.PITCH_FIELDS), "additionalProperties": False}
+            request["response_format"] = {
+                "type": "json_object",
+                "schema": {"type": "object", "required": ["pitches"], "additionalProperties": False,
+                           "properties": {"pitches": {"type": "array", "items": pitch, "minItems": 3, "maxItems": 3}}},
+            }
+        result = self._request_json(request, headers, timeout=90)
         return comedy.usable_pitches(result, requested, recent)
 
     def _review_episode(self, script: EpisodeScript, headers: dict[str, str],
                         plan: list[negotiation.Line] | None = None) -> None:
         # Keep deal verification separate. A good punchline can distract the
         # comedy reviewer from a conflicting spoken offer or a role reversal.
-        transcript = comedy.transcript(script)
-        terms = f"\nRequired terms: {script.deal_type}, seller asks ${script.asking_price}."
-        if script.appraised_value:
-            terms += f" Estimated resale ${script.appraised_value}. Both sides may negotiate below resale."
+        transcript = negotiation.review_transcript(script, plan) if plan else comedy.transcript(script)
+        terms = f"\nTransaction: {script.deal_type}."
+        if not plan:
+            terms += f" Seller asks ${script.asking_price}."
+            if script.appraised_value:
+                terms += f" Estimated resale ${script.appraised_value}."
         if script.final_offer:
             decision = "accepts" if script.deal_closed else "declines"
-            terms += f" LAST shop offer ${script.final_offer}, customer {decision}."
+            amount = "" if plan else f" of ${script.final_offer}"
+            terms += f" The customer {decision} the last shop offer{amount}."
         else:
             terms += " The shop makes no offer and the customer keeps the item."
         terms += "\nNames on screen: " + json.dumps(
             {shot.speaker: shot.speaker_display for shot in script.shots}, ensure_ascii=False
         )
-        if plan:
-            terms += ("\nSoftware has verified the arithmetic and ordering of these planned prices. "
-                      "Check how speakers use them and flag conflicting spoken amounts. Do not redo the arithmetic.\n")
-            terms += "\n".join(f"Line {line.index}, {line.speaker}, {line.purpose}: ${line.amount}"
-                               for line in plan if line.amount is not None)
 
-        def review(instruction: str) -> dict:
+        def review(instruction: str, conversation: str) -> dict:
             return self._request_json({
                 "model": self.settings.llm_model, "temperature": 0.1, "max_tokens": 500,
                 "messages": [{"role": "system", "content": instruction},
-                             {"role": "user", "content": transcript}],
+                             {"role": "user", "content": conversation}],
             }, headers, timeout=60)
 
-        result = review(negotiation.REVIEW + negotiation.CONTINUITY + terms)
+        rules = negotiation.PLANNED_REVIEW if plan else negotiation.CONTINUITY
+        result = review(negotiation.REVIEW + rules + terms, transcript)
         if result.get("verdict") != "ACCEPT" or not str(result.get("reason", "")).strip():
             raise negotiation.DialogueRejected(result, len(script.shots))
         if script.comedy_angle:
-            result = review(comedy.REVIEW)
+            result = review(comedy.REVIEW, comedy.transcript(script))
             comedy.check_review(result, script)
         log.info("Dialogue review passed for %s: %s", script.title, str(result["reason"])[:250])
+
+    def _check_cast(self, shots: list[dict], guest: str, uses_expert: bool) -> None:
+        """The dialogue editor cannot change shot order, casting, or the specialist visit."""
+        staff = self.bible["cast"]
+        if any(s["speaker"] not in {*staff, "expert", "customer"} for s in shots):
+            raise ValueError("Use actual cast keys for staff speakers.")
+        call = next((i for i, s in enumerate(shots)
+                     if s["beat"] == "call_buddy" and s["speaker"] in staff), None)
+        first_visit = next((i for i, s in enumerate(shots) if s["speaker"] == "expert"), None)
+        if uses_expert:
+            if call is None or first_visit is None or call >= first_visit:
+                raise ValueError("The shop must call a specialist in a call_buddy shot before the specialist speaks.")
+            if not guest:
+                raise ValueError("Give the visiting specialist a name")
+        elif call is not None or first_visit is not None:
+            raise ValueError("Let the shop handle this deal themselves.")
 
     def write_episode(
         self,
@@ -1191,9 +1215,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         )
         pitched_item = ""
         choices = []
-        if comedic:
-            choices = self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
-        elif consider_returning_guest and not requested_item:
+        if not comedic and consider_returning_guest and not requested_item:
             avoid = [] if self.settings.writer_lora else (recent_items or [])[:40]
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
@@ -1222,6 +1244,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         for attempt in range(3):
             try:
                 if new_pitch:
+                    if comedic and not choices:
+                        choices = self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
                     premise = choices.pop(0) if choices else None
                     if premise:
                         pitched_item = premise["item_name"]
@@ -1266,10 +1290,19 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     raise ValueError("Keep the scene close to the supplied outline. Do not repeat beats.")
                 if len(raw.get("shots") or []) < 4:
                     raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
-                if not requested_item and comedy.similar_item(str(raw.get("item_name", "")), recent_items or []):
+                item = str(raw.get("item_name") or "").strip()
+                if not item:
+                    raise ValueError("Give the object a specific item_name.")
+                if not requested_item and comedy.similar_item(item, recent_items or []):
+                    # Retrying the same category at lower temperature tends to reproduce the same item.
+                    new_pitch = True
+                    pitched_item = ""
                     raise ValueError("Choose a different object. A similar item was already used.")
-                if pitched_item and str(raw.get("item_name", "")).strip().casefold() != pitched_item.casefold():
+                if pitched_item and item.casefold() != pitched_item.casefold():
                     raise ValueError(f"Keep the selected item_name exactly as written: {pitched_item!r}")
+                title = str(raw.get("title") or item[:48]).strip()
+                if comedy.repeated(title, recent_titles):
+                    raise ValueError(f"Episode title already used: {title!r}. Give this deal a unique title.")
                 # Snap non-viewer prices to realistic cash denominations (never $351!)
                 if requested_price and int(requested_price) > 0:
                     raw["asking_price"] = int(requested_price)
@@ -1308,8 +1341,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     if role not in {*self.bible["cast"], "expert", "customer"}:
                         role = aliases.get(role, role)
                     shot["speaker"] = role
-                if any(shot.get("speaker") not in {*self.bible["cast"], "expert", "customer"} for shot in raw["shots"]):
-                    raise ValueError("Use actual cast keys for staff speakers.")
+                self._check_cast(raw["shots"], guest, archetype["uses_expert"])
                 if not isinstance(raw.get("deal_closed"), bool):
                     raise ValueError("deal_closed must be a JSON boolean")
                 ask, offer = int(raw["asking_price"]), int(raw["final_offer"])
@@ -1339,15 +1371,6 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                                                comedy_angle=comedy_angle)
                 if len(script.shots) != len(raw["shots"]):
                     raise ValueError("Give every shot distinct dialogue")
-                call = next((i for i, shot in enumerate(script.shots) if
-                             shot.beat == "call_buddy" and shot.speaker in self.bible["cast"]), None)
-                if archetype["uses_expert"]:
-                    if call is None or not any(s.speaker == "expert" for s in script.shots[call + 1:]):
-                        raise ValueError("Include a call_buddy shot from the shop and let the expert speak afterward.")
-                elif call is not None or any(s.speaker == "expert" for s in script.shots):
-                    raise ValueError("Let the shop handle this deal themselves.")
-                if comedy.repeated(script.title, recent_titles):
-                    raise ValueError(f"Episode title already used: {script.title!r}. Give this deal a unique title.")
                 try:
                     self._review_episode(script, headers, plan)
                 except negotiation.DialogueRejected as exc:
@@ -1368,7 +1391,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 last_exc = exc
                 if isinstance(exc, OverflowError):
                     max_tokens = min(12288, max_tokens + 3072)
-                if choices and isinstance(exc, comedy.StoryRejected):
+                if isinstance(exc, (comedy.StoryRejected, negotiation.DialogueRejected)):
+                    # A line-specific note belongs to the finished transcript. The
+                    # next draft has no such transcript, so give it a fresh brief.
                     new_pitch = True
                 log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
         if (comedic or not allow_fallback or self.settings.writer_lora) and last_exc is not None:
