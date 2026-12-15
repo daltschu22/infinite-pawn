@@ -18,6 +18,7 @@ from typing import Any
 from .media_library import ArchivePending
 from .db import episode_status_counts
 from .producer import EndlessProducer, archive_full
+from .speech_check import SpeechMismatch
 
 
 log = logging.getLogger(__name__)
@@ -289,10 +290,12 @@ class StudioQueue:
                     # The renderer can fail before entering video mode. Record those failures here too.
                     conn.execute("UPDATE episodes SET status = 'failed', error = ? WHERE episode_id = ? AND status != 'ready'",
                                  (str(exc)[:1000], episode_id))
+                    # The renderer already tried independent takes for a speech failure.
+                    attempts = MAX_RENDER_ATTEMPTS if isinstance(exc, SpeechMismatch) else ep["attempts"] + 1
                     conn.execute("""
-                        INSERT INTO studio_render_failures VALUES (?, 1, ?) ON CONFLICT(episode_id) DO UPDATE SET
-                        attempts = attempts + 1, retry_after = excluded.retry_after
-                    """, (episode_id, time.time() + 30 * 2 ** ep["attempts"]))
+                        INSERT INTO studio_render_failures VALUES (?, ?, ?) ON CONFLICT(episode_id) DO UPDATE SET
+                        attempts = excluded.attempts, retry_after = excluded.retry_after
+                    """, (episode_id, attempts, time.time() + 30 * 2 ** ep["attempts"]))
             else:
                 with self.connect() as conn:
                     conn.execute("DELETE FROM studio_render_failures WHERE episode_id = ?", (episode_id,))

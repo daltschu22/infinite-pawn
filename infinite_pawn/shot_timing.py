@@ -8,7 +8,7 @@ from .models import EpisodeScript
 
 BUMPER_FRAMES = round(2.6 * FPS)
 CARD_FRAMES = 3 * FPS
-MIN_SHOT_FRAMES = 90
+MIN_SHOT_FRAMES = 39
 
 
 def uses_ref2va(settings: Settings) -> bool:
@@ -19,8 +19,8 @@ def uses_ref2va(settings: Settings) -> bool:
 
 def frames_for_dialogue_ref2va(dialogue: str, *, min_frames: int = MIN_SHOT_FRAMES, max_frames: int = 243) -> int:
     """Estimate speech and breath, then round to the model's 17n+5 frame grid."""
-    words = max(4, spoken_words(dialogue))
-    est_sec = max(3.6, min(9.8, words / 3.25 + 0.35))
+    words = spoken_words(dialogue)
+    est_sec = words / 3.25 + 0.35
     return nearest_valid_frames(max(min_frames, min(max_frames, round(est_sec * FPS))))
 
 

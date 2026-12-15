@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import re
+import secrets
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
 from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
 from .spark_mode import SparkModeClient
+from .speech_check import CHECK_VERSION, SpeechMismatch, check_installation, verify_speech
 
 
 log = logging.getLogger(__name__)
@@ -42,8 +44,8 @@ def _matches(path: Path, signature: str) -> bool:
         return False
 
 
-def _record(path: Path, signature: str) -> None:
-    write_metadata(path.with_suffix(".inputs.json"), {"inputs": signature, "output": file_hash(path)})
+def _record(path: Path, signature: str, **metadata: Any) -> None:
+    write_metadata(path.with_suffix(".inputs.json"), {"inputs": signature, "output": file_hash(path), **metadata})
 
 
 def reusable_clip(path: Path, width: int, height: int, frames: int, mode: str) -> bool:
@@ -199,6 +201,14 @@ def build_video_prompt(
         else f"speaks clearly in a {shot.voice_description}"
     )
 
+    if has_ref_audio and frames_for_dialogue_ref2va(dialogue_clean) < 90:
+        return (
+            f"{trigger_prefix}{ref_prefix}{shot.camera}. {gaze} {shot.action} "
+            f'{shot.speaker_display} speaks in the voice of <Audio 1> and says only: "{dialogue_clean}" '
+            "One brief, clear utterance, then lips closed in silence. Dry close microphone. "
+            "Natural synchronized lip movement, subtle handheld documentary footage."
+        )
+
     return (
         f"{trigger_prefix}{ref_prefix}"
         f"Candid 2010s History Channel cable reality TV broadcast footage, subtle handheld ENG camera motion. "
@@ -279,6 +289,8 @@ class EpisodeRenderer:
         # Only generate Show Bible fallback sets/cast plates if we actually need them (skip in pure ref/stills mode when stills exist)
         use_comfy_video = self.settings.video_mode in ("infinitetalk", "infinitetalk_multi", "ltx25")
         use_ref2va = uses_ref2va(self.settings)
+        if use_ref2va:
+            check_installation(self.settings.data_dir)
         uses_external_voice = use_ref2va or use_comfy_video
         real_plates_dir = self.settings.bible_assets_dir / "real_plates"
         has_real_plates = (
@@ -673,36 +685,59 @@ class EpisodeRenderer:
                     if guest:
                         raise ValueError(f"Shot {shot.index} assigned a guest voice to a cast member")
                     gen_kwargs["refine_audio"] = True
+            verify = use_ref2va and bool(shot.dialogue.strip())
             signature = _fingerprint(vprompt, gen_kwargs, self.settings.video_mode,
                                      self.settings.video_backend, self.settings.video_lora)
+            if verify:
+                signature = _fingerprint(signature, CHECK_VERSION, shot.dialogue)
             if skip_existing and _matches(clip_path, signature):
-                if reusable_clip(clip_path, w, h, frames, self.settings.video_mode):
+                saved = json.loads(clip_path.with_suffix(".inputs.json").read_text())
+                length = saved.get("frames", frames)
+                if (isinstance(length, int) and 0 < length <= frames
+                        and reusable_clip(clip_path, w, h, length, self.settings.video_mode)):
                     continue
-            log.info(
-                "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
-                script.episode_id,
-                shot.index,
-                len(script.shots),
-                shot.beat,
-                self.settings.video_mode,
-                frames,
-                shot.dialogue,
-            )
-            if isinstance(video_backend, SparkStudioBackend) and use_ref2va:
-                gen_kwargs["keep_server_warm"] = rendered_ref2va_in_batch
-            # An interrupted/invalid download must never look like a completed clip to Studio.
-            with tempfile.TemporaryDirectory(dir=clips_dir) as stage:
-                candidate = Path(stage) / clip_path.name
-                video_backend.generate_video(vprompt, candidate, **gen_kwargs)
-                if not reusable_clip(candidate, w, h, frames, self.settings.video_mode):
-                    raise ValueError(f"{clip_path.name}: frame count, dimensions or A/V packets failed validation")
-                check_media(candidate)
-                candidate.replace(clip_path)
-                _record(clip_path, signature)
+            attempts = 3 if verify else 1
+            for attempt in range(1, attempts + 1):
+                if attempt > 1:
+                    # A second call with the stable seed would reproduce the rejected audio.
+                    gen_kwargs["seed"] = secrets.randbelow(2_000_000_000)
+                if isinstance(video_backend, SparkStudioBackend) and use_ref2va:
+                    gen_kwargs["keep_server_warm"] = rendered_ref2va_in_batch
+                log.info(
+                    "[%s] Rendering video+audio %d/%d (%s, mode=%s, %df): %s",
+                    script.episode_id, shot.index, len(script.shots), shot.beat,
+                    self.settings.video_mode, frames, shot.dialogue,
+                )
+                # Never expose a rejected or partially downloaded take to the compositor.
+                with tempfile.TemporaryDirectory(dir=clips_dir) as stage:
+                    candidate = Path(stage) / clip_path.name
+                    video_backend.generate_video(vprompt, candidate, **gen_kwargs)
+                    rendered_ref2va_in_batch = use_ref2va
+                    if not reusable_clip(candidate, w, h, frames, self.settings.video_mode):
+                        raise ValueError(f"{clip_path.name}: frame count, dimensions or A/V packets failed validation")
+                    metadata = {}
+                    if verify:
+                        try:
+                            report = verify_speech(self.settings.data_dir, candidate, shot.dialogue)
+                        except SpeechMismatch as exc:
+                            log.warning("[%s] Shot %d take %d/%d rejected: %s",
+                                        script.episode_id, shot.index, attempt, attempts, exc)
+                            if attempt == attempts:
+                                raise SpeechMismatch(f"{clip_path.name}: {attempts} failed takes. {exc}") from exc
+                            continue
+                        length = report.get("frames", frames)
+                        if length != frames and not reusable_clip(candidate, w, h, length, self.settings.video_mode):
+                            raise ValueError(f"Invalid verified cut for {clip_path.name}")
+                        metadata = dict(frames=length, seed=gen_kwargs["seed"], speech=report["heard"],
+                                        verifier=CHECK_VERSION)
+                        log.info("[%s] Shot %d passed speech check on take %d (%df): %s",
+                                 script.episode_id, shot.index, attempt, length, report["heard"])
+                    check_media(candidate)
+                    candidate.replace(clip_path)
+                    _record(clip_path, signature, **metadata)
+                    break
             if guest:
                 recorded[clip_path.name] = voice_id
                 write_metadata(cast_record, recorded)
-            if use_ref2va:
-                rendered_ref2va_in_batch = True
 
         return ep_dir, clip_paths

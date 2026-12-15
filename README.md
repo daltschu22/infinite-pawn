@@ -43,6 +43,12 @@ cp .env.example .env
 # Configure the producer's writer credentials and Spark settings in .env
 ```
 
+For Ref2VA, install the offline speech checker on the producer once. Set `PAWN_DATA_DIR` in the shell if you use a custom data directory. This example uses Python 3.12. The installer downloads the English Whisper small model into `data/speech-check` and creates an isolated environment. The public player does not need it.
+
+```bash
+PYTHON=python3.12 scripts/setup-speech-check.sh
+```
+
 ### 2. Provision all DGX Spark models & engines
 
 The GPU installer requires an existing Imagination Studio checkout on the target GPU machine. It runs `oneshot-setup-spark.sh`, `scripts/setup-voice.sh`, and `spark/comfy.sh` from that checkout. Export `PAWN_SPARK_STUDIO_APP` with its absolute path before running `scripts/setup-spark.sh`. If Studio uses a shell environment file, export its location as `PAWN_SPARK_STUDIO_ENV`. Set `PAWN_SPARK_STUDIO_PYTHON` in the producer configuration to the Python executable that has the GPU dependencies. With SSH, these paths refer to files on the GPU machine.
@@ -107,9 +113,11 @@ For all deals, the draft sets the speakers, asking price, appraisal, proposed bi
 
 New approved scripts record the checks they passed in `script_review`. An absent field means there is no record of this review. Use it with the render metadata and publication status to track replacements. A render date alone cannot establish when the script was written.
 
-For Ref2VA the writer plans around the same 24 fps shot lengths as the renderer. The estimate includes the opening and the optional history card. Full episodes target 90–120 seconds. A draft more than one minimum shot (3.75 seconds) outside that range goes back for revision. Short episodes keep their own outlines, including when selected in mixed mode. A short punchline can use a pause for the rest of its shot.
+For Ref2VA the writer plans around the same 24 fps shot lengths as the renderer. The estimate includes the opening and the optional history card. Full episodes target 90–120 seconds. A draft more than one minimum shot (39 frames, 1.625 seconds) outside that range goes back for revision. Short episodes keep their own outlines, including when selected in mixed mode. The renderer recalculates shot lengths from the dialogue for queued scripts too.
 
 After dialogue and negotiation checks, a separate review assesses the timed script, camera framing, prop size and gestures. It can revise the staging twice and checks each revision. A staging edit leaves the lines and prices intact. An unworkable premise or pacing problem goes back to the writer. Approved scripts record `video_review`, `estimated_duration_sec` and the frame budget for each shot. Actual speech, lip sync and picture quality still depend on the render.
+
+The producer transcribes each new Ref2VA take on CPU before it enters the edit. Whisper hears the isolated audio without seeing the script. The checker compares normalized words and prices, looks for unaccounted speech, and can trim a false start or trailing speech across a quiet gap. It cuts picture and sound together and transcribes the cut again. A rejected take gets up to two new seeds. Three failed takes hold that episode for manual retry in Studio while the queue continues. The cache records the accepted seed, transcript and frame count. Speech recognition can miss stutters and mishear names, so a pass does not guarantee perfect dialogue.
 
 For unstarted, automatically generated Studio slots, `StudioQueue.request_rewrites(batch_id, episode_ids)` marks existing scripts for replacement. Use the producer lock when reserving slots. The original data stays in the catalog, and a reserved script cannot render. Studio counts it under scripts to write. On reaching the first reserved slot, the worker groups the replacements into one writing session. Each reviewed script keeps the original slot ID and comedy designation. A failed rewrite leaves the old script blocked. After repeated failures the worker continues unaffected renders and reports a batch error for retry. Viewer submissions and started renders are ineligible.
 
