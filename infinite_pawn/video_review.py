@@ -15,7 +15,8 @@ If the real thing is enormous, sell a credible portable piece of it. Keep any re
 STAGING = ITEM + """
 The renderer makes each line as one continuous shot of one visible person talking. Keep their mouth visible.
 At the counter the item stays in place. Each speaker starts from the same reference image on each return.
-Give the speaker at most one small, natural gesture they can do while talking. A still reaction is fine.
+Let the eyes and face carry most reactions. Occasionally use one small, slow gesture while talking.
+Keep hands relaxed between gestures. Avoid quick reaches, waving or crossing the face.
 Use stable speaker framing. No cutaways, macro inserts, camera choreography or object transformations.
 No playing an instrument while speaking, handoffs or step-by-step demonstrations. Let the speakers describe
 an observed test result. Indoor confessionals have no props. In the parking lot the customer already holds

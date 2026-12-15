@@ -627,8 +627,8 @@ class EpisodeWriter:
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
                     "dialogue": f"Short draft line: {_outline(guidance)}",
-                    "action": "One small gesture, under 6 words",
-                    "camera": "Short shot framing",
+                    "action": "A look, pause or occasional slow gesture, under 6 words",
+                    "camera": "Brief stable shot framing",
                 }
             )
 
@@ -707,7 +707,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
   "archetype": "{_outline(archetype['id'])}",
   "title": "Short punchy episode title (3-6 words)",
   "item_name": "Full item name (under 65 chars)",
-  "item_visual_prompt": "Detailed photorealistic studio description of the physical object alone on a black velvet mat, concrete shapes, patina, colors, materials, no text overlays",
+  "item_visual_prompt": "Detailed photorealistic studio description of the physical object alone on a black velvet mat, true scale, distinctive silhouette, materials, and the visible feature that explains its use, no text overlays",
   "asking_price": {sample_ask},
   "appraised_value": {sample_appraised},
   "final_offer": {sample_offer},
@@ -858,7 +858,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             cast_refs = cast_refs[:2]
 
             action = str(rs.get("action", "")).strip()
-            camera = str(rs.get("camera", "medium shot, subtle handheld broadcast camera")).strip()
+            camera = str(rs.get("camera", "medium shot, steady broadcast camera")).strip()
 
             ref_parts = []
             img_num = 2
@@ -895,7 +895,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 )
             elif cfg["set_name"] == "parking_lot":
                 scene_clause = (
-                    f"Tight waist-up handheld broadcast television outdoor interview of {ref_parts[0]} "
+                    f"Tight waist-up steady broadcast television outdoor interview of {ref_parts[0]} "
                     f"in the bright Las Vegas parking lot from image 1{item_clause}, building and palm trees "
                     f"heavily blurred out of focus behind them, talking slightly off-camera."
                 )
@@ -1196,7 +1196,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 raise ValueError(f"Unresolved dialogue on shot {index}: {pending[index]}")
 
     def _pitch_comedy(self, angle: str, recent: list[str], requested: str, notes: str,
-                      headers: dict[str, str]) -> list[dict[str, str]]:
+                      headers: dict[str, str]) -> dict[str, str]:
         brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora or self.openai else recent[:20],
                  "setting": "" if requested else random.choice(CUSTOMER_DEMOGRAPHICS),
                  "viewer_item": requested, "viewer_notes": notes}
@@ -1214,7 +1214,15 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                            "properties": {"pitches": {"type": "array", "items": pitch, "minItems": 3, "maxItems": 3}}},
             }
         result = self._request_json(request, headers, timeout=90)
-        return comedy.usable_pitches(result, requested, recent)
+        choices = comedy.usable_pitches(result, requested, recent)
+        # Read the actual contenders cold, without the pitch writer's preferred order.
+        random.shuffle(choices)
+        selection = self._request_json({
+            "model": self.settings.llm_model, "temperature": 0.2, "max_tokens": 400,
+            "messages": [{"role": "system", "content": comedy.SELECT},
+                         {"role": "user", "content": json.dumps(choices)}],
+        }, headers, timeout=90)
+        return comedy.select_pitch(selection, choices)
 
     def _review_episode(self, script: EpisodeScript, headers: dict[str, str],
                         plan: list[negotiation.Line] | None = None) -> None:
@@ -1321,7 +1329,6 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             archetype["uses_expert"] and bool(self.bible.get("returning_experts")) and random.random() < 0.35
         )
         pitched_item = ""
-        choices = []
         if not comedic and consider_returning_guest and not requested_item:
             avoid = [] if self.settings.writer_lora or self.openai else (recent_items or [])[:40]
             pitch = (
@@ -1352,9 +1359,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         for attempt in range(3):
             try:
                 if new_pitch:
-                    if comedic and not choices:
-                        choices = self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
-                    premise = choices.pop(0) if choices else None
+                    premise = (self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
+                               if comedic else None)
                     if premise:
                         pitched_item = premise["item_name"]
                     guest_matches = {}
@@ -1500,7 +1506,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     self._review_episode(script, headers, plan)
                 if self.ref2va:
                     script = self._review_video(script, raw, headers, full)
-                script.script_review = "dialogue+comedy-v1" if script.comedy_angle else "dialogue-v1"
+                script.script_review = "dialogue+comedy-v2" if script.comedy_angle else "dialogue-v1"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:
                     script.writer_model = self.openai_usage[-1]["model"]
@@ -1573,7 +1579,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     "speaker": "customer",
                     "dialogue": f"I brought in this {item[:40]}. I'm hoping to get {_format_money(asking)} for it today.",
                     "action": "Sets the object carefully onto the black velvet mat and looks hopeful.",
-                    "camera": "Medium shot across glass pawn counter, handheld broadcast camera",
+                    "camera": "Medium shot across glass pawn counter, steady broadcast camera",
                 },
                 {
                     "index": 2,
@@ -1621,7 +1627,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     "speaker": "customer",
                     "dialogue": f"Didn't hit {_format_money(asking)}, but {_format_money(offer)} cash is solid. Time for a good steak dinner downtown.",
                     "action": "Squints in harsh Las Vegas sunlight holding a folded stack of bills.",
-                    "camera": "Outdoor handheld medium shot in bright Las Vegas parking lot",
+                    "camera": "Outdoor steady medium shot in bright Las Vegas parking lot",
                 },
             ],
         }

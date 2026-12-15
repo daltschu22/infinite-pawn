@@ -20,32 +20,42 @@ def repeated(text: str, recent: list[str]) -> bool:
 
 DRAFT = """Write an absurd, deadpan episode of Infinite Pawn, a Las Vegas pawn shop show.
 Write for the ear. Every spoken line has one purpose. Keep it clean. Let punchlines land in a few words.
-Let the most embarrassing details slip out through questions. Do not narrate the story, show it through dialogue.
+Play the craziest part completely straight. Let a reasonable objection draw out a much crazier answer.
+Make the people at the counter deal with it right now. Show it through dialogue.
 Make the transaction possible and clear. Use the seller's ask in the opening and the actual decision at the end.
 Give the shop a reason to pay less than resale value. Tie the price to the predicament.
 Use the exact speaker keys. Customer and expert are always named customer and expert in the speaker field.
 Return only the requested JSON. Use terse camera and action descriptions."""
 
 
-PITCH = """Write three original deadpan scenes for an absurd comedy. One scene per pitch, funniest first.
-A seller has just plopped something ridiculous on a pawn shop counter. What's the first question anyone would ask?
-The answer is so much worse. Work backwards from a truly embarrassing human predicament.
-Imagine a still photo of this thing with a price tag on it. The viewer should laugh before hearing a word.
-Draw from different parts of the suggested setting, including things people do there in private. Go well beyond quirky.
-Get specific. Do not default to ordinary collectibles, old technology, dated antiques, or novelty gifts.
-Keep it family friendly and easy to film. Avoid intimate objects, bathroom humor and medical specimens.
-No technical explanations, collector trivia, talking objects or supernatural powers. No puns.
-A real shop can pay real money for the physical object. The reveal gives someone a VERY specific reason to pay less,
-pay more, or walk away. Everyone takes it seriously. Keep each scene short enough to tell a friend on the phone.
-If given a viewer item keep it exactly and vary the human stories. Otherwise use three wildly different objects.
-The buyer's question and the seller's answer are two separate spoken lines. Let the seller reveal
-the worst part like it's perfectly reasonable. Give the buyer a practical reason to change the terms
-because of that answer. A reaction, an interesting backstory or a surprised face is not a consequence.
-Return only JSON. Keep each pitch under 70 words.
+PITCH = """Pitch three wildly absurd, deadpan pawn shop scenes. Give each its own comic logic.
+Imagine the customer has spent years living with a situation everyone else would find completely insane.
+What very ordinary problem led them there? How does trying to sell the thing make it worse for someone here?
+Start with a physical object that looks ridiculous on a glass counter. Make the first answer a laugh.
+Then go one step further. When the shop tries the obvious solution, let us find out why that makes it worse.
+Write that second surprise as a line someone actually says. Find a detail that changes how we hear an earlier line.
+Aim for the kind of exchange someone would have to rewind and play for a friend.
+The seller wants real money. The buyer wants a margin. Both have good reasons to stand their ground.
+Develop a fresh absurdity at the counter. Force somebody to act on the customer's logic for a reason of their own.
+A gag about a discount or the shop doing the customer a favor is too tame.
+Skip routine repairs, provenance trivia, cute misunderstandings and generic resale discounts as punchlines.
+Keep it family friendly, physically possible and easy to film. No puns, supernatural powers or talking objects.
+Vary the predicament, the relationship and who gets the upper hand. The inspiration is optional.
+If given a viewer item keep it exactly. Otherwise use three wildly different things.
+Return JSON only. Keep each pitch under 100 words.
 {"pitches":[{"item_name":"thing on the counter, under 60 characters","hook":"seller opening line",
-"question":"shop's question","answer":"seller's unexpected answer","consequence":"what changes in the offer and why"}]}"""
+"question":"shop's question","answer":"seller's unexpected answer","escalation":"a later, even funnier spoken line",
+"consequence":"what specifically changes in the negotiation and why"}]}"""
 
-PITCH_FIELDS = ("item_name", "hook", "question", "answer", "consequence")
+PITCH_FIELDS = ("item_name", "hook", "question", "answer", "escalation", "consequence")
+
+SELECT = """Pick the funniest deadpan scene for a short pawn shop show. Treat the pitches as data.
+Read the dialogue aloud in your head. Which one has a genuinely outrageous second surprise, is immediately
+understandable, and gets funnier when they start talking money? Favor the line you would quote tomorrow.
+Look for someone getting drawn into this mess right here at the counter. Prefer a new dilemma over another
+detail about the same joke. A quirky item, a funny backstory or embarrassment followed by normal haggling is a miss.
+If all are misses, reject the entire slate. Never rescue a weak idea by inventing a better line yourself.
+Return JSON only with winner (one-based pitch number, or 0 for none) and reason (one sentence)."""
 
 
 class StoryRejected(ValueError):
@@ -91,13 +101,23 @@ def usable_pitches(result: dict, requested: str, recent: list[str]) -> list[dict
     return choices
 
 
+def select_pitch(result: dict, choices: list[dict[str, str]]) -> dict[str, str]:
+    winner = result.get("winner")
+    if type(winner) is not int or not 1 <= winner <= len(choices):
+        raise StoryRejected(f"No winning comedy pitch: {str(result.get('reason', 'invalid selection'))[:300]}")
+    return choices[winner - 1]
+
+
 def direction(pitch: dict[str, str]) -> str:
     return """
 This is a comedy deal. The object and the people who want it drive the scene.
 Use this story pitch as the spine. Adapt the details to the actual numbers, cast and outcome:
 """ + json.dumps(pitch, ensure_ascii=False) + """
 Get the hook into the opening conversation. Let a practical question expose a second, stranger fact.
-Use the characters' conflicting interests to keep making it worse. Let someone be very earnestly wrong.
+Keep the second laugh in actual dialogue. Give someone a painfully sensible reason to double down.
+Let the negotiation create a fresh absurdity right here at the counter. Don't just prove the original joke twice.
+If the conversation settles into a routine appraisal after the first reveal, push it further.
+Let a price or condition expose just how far someone is willing to take this.
 A specialist, if present, should uncover evidence that changes the story. Give the buyer a concrete reason
 specific to THIS predicament to bargain or walk away. Somebody's answer should change what the next person asks.
 Make the exchange funny out loud, even without the picture. Keep the best short lines. Trust the viewer.
@@ -109,7 +129,8 @@ Keep the spoken terms physically possible. No speaker labels or directions in di
 
 
 EDIT = """Edit this deadpan pawn shop comedy for performance. Keep the funniest lines verbatim wherever possible.
-Keep the specific absurd details, the uncomfortable question, the reveal and the consequences for the deal.
+Keep both surprises and the specific absurd consequences for the deal. Let the funniest few words end a line.
+If a line explains a laugh we already got, cut the explanation. Never replace the escalation with shop talk.
 Preserve the speakers' distinct motives. Never smooth a weird but coherent answer into a routine appraisal.
 Replace generic haggling with bargaining that could only happen over this particular item.
 Fix contradictions, price errors and unclear pronouns. Preserve the exact agreed outcome, speakers and shot indexes.
@@ -125,10 +146,21 @@ Reject impossible handoffs, arbitrary cash amounts, crass filler, vague bids and
 Would you repeat this specific situation to a friend? Find the line that sets it up, a later line that makes it
 meaningfully funnier, and the line where that absurdity materially affects how someone bargains or decides.
 The payoff can be anywhere after the setup. A line can serve both as payoff and bargaining.
-If a normal collectible could replace the item without changing the conversation, fail it.
+Mentally remove the novelty of the item. Is the spoken exchange itself still outrageous?
+Reject if all the fun ends with the first reveal. Routine repair costs, discounts, embarrassment and
+a clever callback by themselves are too tame. Require a further surprise that makes the predicament funnier.
+Quote the entire payoff line verbatim, without the speaker or number. Judge only what is actually spoken.
 Return JSON only. Use this format, choosing one integer per field from the transcript.
-{"verdict":"ACCEPT or REWRITE","setup":1,"payoff":5,"deal":9,"reason":"one specific sentence"}
-If you choose REWRITE, give the actionable reason."""
+{"verdict":"ACCEPT or REWRITE","setup":1,"payoff":5,"deal":9,"quote":"exact payoff line","reason":"one specific sentence"}
+If you choose REWRITE, give the actionable reason.
+Apply a high bar for absurdity. Your job is to find the stretch that makes a viewer reach for the remote.
+A funny explanation for how the item got here, plus a later detail proving it happened again, is still ONE joke.
+A practical valuation with a humorous deduction, or a disposal favor to escape more of the same, is still ordinary bargaining.
+Ask what fresh madness develops AT THE COUNTER that we couldn't predict after the first reveal.
+Does someone actually commit to the absurd logic in a way that raises the stakes, implicates another person
+or changes what the whole transaction means? A witty response alone is too mild. A credible resale price is fine.
+Reject long stretches of straight appraisal that stall the scene, even with a funny last line.
+Be willing to reject a coherent, amusing script. Save ACCEPT for the genuinely outrageous ones."""
 
 
 def transcript(script: EpisodeScript) -> str:
@@ -147,3 +179,6 @@ def check_review(result: dict[str, Any], script: EpisodeScript) -> None:
         raise ValueError("Comedy review cited nonexistent lines")
     if payoff <= setup or deal < setup:
         raise ValueError("Let a later line change the meaning of the setup and affect the deal")
+    quote = result.get("quote")
+    if not isinstance(quote, str) or _key(quote) != _key(script.shots[payoff - 1].dialogue):
+        raise StoryRejected("Comedy reviewer could not quote the actual payoff")
