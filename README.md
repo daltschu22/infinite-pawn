@@ -170,7 +170,9 @@ The compositor uses a 24 fps edit clock and aligns keyframes to four-second boun
 
 To keep a fixed lineup, set `PAWN_ACTIVE_EPISODES` to the current number of published episodes on the producer. The default of `0` disables rotation. Once the lineup is full, each newly published ID replaces the episode with the oldest completion time. The publisher verifies the new HLS segments before it changes the lineup. Retries and edits to an existing ID keep their slot.
 
-Studio hides retired episodes and preserves batch history. The publisher waits at least 15 minutes and checks the broadcast clock before removing the old MP4, thumbnail and HLS cache from the station. The NAS archive and source material stay intact. The publisher timer handles this cleanup even after the last episode in a batch.
+Studio hides retired episodes and preserves batch history. The publisher waits at least 15 minutes and checks the broadcast clock before removing the old MP4, thumbnail and HLS cache from the station. The publisher timer handles this cleanup even after the last episode in a batch.
+
+The NAS archive is kept by default. Setting `PAWN_DELETE_RETIRED_ARCHIVES=1` permanently deletes each retired episode’s render, working directory and local link after the station confirms cleanup. The producer checks the catalog revision, archive link and script identity before deletion. Source recordings and training data are separate. A failed removal stays pending for the next timer tick.
 
 The writer reviews the last 24 deals for repetition and checks spoken length after expanding prices. Each new take passes a packet and decode check before entering the clip cache. A saved take requires matching generation inputs and content hashes for reuse. Unsigned takes from older workspaces are rebuilt on a requested rerender.
 

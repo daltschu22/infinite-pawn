@@ -302,29 +302,31 @@ ssh -o BatchMode=yes "$COOLIFY_SSH" \
   < "$TMP_JSON" > "$PULLED_JSON"
 
 # 5. Merge any new pending viewer submissions from Coolify into local DB (deduped)
-python3 - "$LOCAL_DB" "$PULLED_JSON" "$TMP_JSON" <<'__PULL__'
-import json, sqlite3, sys
+python3 -B - "$LOCAL_DB" "$PULLED_JSON" "$TMP_JSON" "$ROOT_DIR" <<'__PULL__'
+import json, os, sqlite3, sys
+from pathlib import Path
 
-db_path, pulled_path, sent_path = sys.argv[1:]
+db_path, pulled_path, sent_path, root_dir = sys.argv[1:]
+sent = json.loads(Path(sent_path).read_text())
 res = json.loads(open(pulled_path, encoding="utf-8").read())
 conn = sqlite3.connect(db_path, timeout=30)
 conn.execute("PRAGMA journal_mode=WAL;")
 
 conn.execute("CREATE TABLE IF NOT EXISTS episode_publication (episode_id TEXT PRIMARY KEY, revision TEXT NOT NULL, published_at TEXT, error TEXT NOT NULL DEFAULT '')")
-for ep in json.load(open(sent_path))["episodes"]:
+for ep in sent["episodes"]:
     conn.execute("""INSERT INTO episode_publication VALUES (?, ?, CURRENT_TIMESTAMP, '')
                     ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision,
                     published_at=excluded.published_at, error='' WHERE episode_publication.revision != excluded.revision
                     OR episode_publication.published_at IS NULL""", (ep["episode_id"], ep["rendered_at"]))
 
 for key, revision in res["retired"].items():
+    if sent["published"].get(key) != revision:
+        raise ValueError(f"Unexpected retirement acknowledgement for {key}")
     if conn.execute("""UPDATE episodes SET status='retired' WHERE episode_id=?
                      AND status='ready' AND rendered_at=?""", (key, revision)).rowcount:
         conn.execute("""INSERT OR IGNORE INTO episode_retirements(episode_id, revision)
                         VALUES (?, ?)""", (key, revision))
         print(f"Retired {key} from the active lineup")
-for key in res["removed"]:
-    conn.execute("UPDATE episode_retirements SET removed_at=CURRENT_TIMESTAMP WHERE episode_id=?", (key,))
 
 imported = 0
 for sub in res.get("pending_submissions", []):
@@ -354,6 +356,26 @@ for sub in res.get("pending_submissions", []):
     imported += 1
 
 conn.commit()
+
+# Record the publish acknowledgement before NAS work. A failed cleanup remains
+# eligible for the next timer tick and cannot cause another title to be retired.
+for key in res["removed"]:
+    revision = sent["due"][key]
+    row = conn.execute("""SELECT e.video_path FROM episodes e JOIN episode_retirements r USING (episode_id)
+        WHERE e.episode_id=? AND e.status='retired' AND e.rendered_at=? AND r.revision=e.rendered_at
+        AND r.removed_at IS NULL AND r.cleanup_after<=CURRENT_TIMESTAMP""", (key, revision)).fetchone()
+    if not row:
+        continue
+    with conn:
+        if os.environ.get("PAWN_DELETE_RETIRED_ARCHIVES") == "1":
+            sys.path.insert(0, root_dir)
+            from infinite_pawn.media_library import remove_retired_workspace
+            episodes = Path(db_path).parent / "episodes"
+            if Path(row[0]) != episodes / key / "episode.mp4":
+                raise ValueError(f"Unexpected catalog video path for {key}")
+            remove_retired_workspace(episodes, Path(os.environ["PAWN_LIBRARY_DIR"]), key)
+            conn.execute("UPDATE episodes SET video_path='', thumbnail_path='' WHERE episode_id=? AND status='retired'", (key,))
+        conn.execute("UPDATE episode_retirements SET removed_at=CURRENT_TIMESTAMP WHERE episode_id=?", (key,))
 print(
     f"==> Coolify sync complete: upserted={res['upserted']} pruned={res.get('pruned', 0)} "
     f"remote_ready={res['remote_ready']} imported_submissions={imported}"

@@ -6,6 +6,7 @@ import filecmp
 import json
 import sqlite3
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -121,3 +122,51 @@ def archive_episode(source: Path, library: Path) -> None:
         link = Path(holder) / "library"
         link.symlink_to(destination, target_is_directory=True)
         subprocess.run(["mv", "--exchange", "--no-copy", "-T", "--", str(link), str(source)], check=True)
+
+
+def _retired_workspace(episodes: Path, library: Path, episode_id: str) -> tuple[Path, list[Path]] | None:
+    """Validate the precise archive link and its on-disk episode identity before cleanup."""
+    if not re.fullmatch(r"ep_[0-9a-f]{8}", episode_id):
+        raise ValueError(f"Unexpected episode ID: {episode_id}")
+    if not library.is_absolute() or not library.is_dir() or library.resolve(strict=True) != library:
+        raise ArchivePending("Episode library unavailable or redirected")
+    link = episodes / episode_id
+    folder = library / episode_id
+    if link.is_symlink():
+        if link.readlink() != folder:
+            raise ValueError(f"Archive link changed for {episode_id}")
+    elif link.exists() or folder.exists():
+        raise ValueError(f"Missing expected archive link for {episode_id}")
+    if folder.is_symlink() or folder.is_mount():
+        raise ValueError(f"Refusing redirected episode archive: {episode_id}")
+    try:
+        entries = list(folder.iterdir())
+    except FileNotFoundError:
+        return None  # A retry after the directory was already removed.
+    # Only the producer's own artifacts are disposable. Keep script.json until last
+    # so a partial removal can still prove which episode the directory belongs to.
+    allowed = {"refs", "voices", "clips", "keyframes", "composed", "hls", "episode.mp4",
+               "thumbnail.jpg", ".render-started", "render-complete.json", "original-mix.m4a", "script.json"}
+    if any(p.name not in allowed or p.is_symlink() or p.is_mount() for p in entries):
+        raise ValueError(f"Unexpected contents in archive for {episode_id}")
+    if entries and json.loads((folder / "script.json").read_text())["episode_id"] != episode_id:
+        raise ValueError(f"Archive identity mismatch for {episode_id}")
+    return folder, entries
+
+
+def remove_retired_workspace(episodes: Path, library: Path, episode_id: str) -> None:
+    workspace = _retired_workspace(episodes, library, episode_id)
+    if workspace is not None:
+        folder, entries = workspace
+        marker = folder / "script.json"
+        for entry in entries:
+            if entry != marker:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+        marker.unlink(missing_ok=True)
+        folder.rmdir()
+    link = episodes / episode_id
+    if link.is_symlink() and link.readlink() == library / episode_id:
+        link.unlink()
