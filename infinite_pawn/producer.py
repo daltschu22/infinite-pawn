@@ -358,7 +358,8 @@ class EndlessProducer:
 
             # Top up scripts when queue is low or a viewer submitted a fresh item
             if queued_scripts < 2 or has_submission:
-                if not self.spark_mode.configured or self.settings.spark_auto_switch:
+                if (self.settings.writer_provider == "openai" or not self.spark_mode.configured
+                        or self.settings.spark_auto_switch):
                     can_llm = True
                 else:
                     can_llm, _ = self._spark_mode_ready("idle" if self.settings.writer_lora else self.settings.spark_llm_mode)

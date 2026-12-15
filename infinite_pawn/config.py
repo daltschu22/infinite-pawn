@@ -85,10 +85,11 @@ class Settings:
 
     library_dir: Path | None = None
 
-    # LLM writer
+    # The scriptwriter can run remotely while dataset preparation stays local.
+    writer_provider: str = "openai"
     llm_url: str = "http://localhost:8000/v1"
     llm_model: str = "spark"
-    llm_api_key: str = ""
+    llm_api_key: str = field(default="", repr=False)
     writer_lora: str = ""  # Optional managed Qwen3-14B script adapter, without the .gguf suffix
     episode_length: str = "full"  # full (2-2.5 min, 15-18 shots) | short (30-85s, 4-10 shots) | mixed
 
@@ -176,10 +177,14 @@ class Settings:
         height = (_env_int("PAWN_VIDEO_HEIGHT", 480) // 32) * 32
         frames = nearest_valid_frames(_env_int("PAWN_VIDEO_FRAMES", 124))
 
+        # Existing installations with a configured endpoint or adapter stay local until opted in.
+        legacy = os.environ.get("PAWN_WRITER_LORA") or os.environ.get("PAWN_LLM_URL")
+        provider = os.environ.get("PAWN_WRITER_PROVIDER", "local" if legacy else "openai").strip().lower()
         return cls(
             data_dir=data_dir,
             library_dir=Path(os.environ["PAWN_LIBRARY_DIR"]) if os.environ.get("PAWN_LIBRARY_DIR") else None,
             bible_path=bible_path,
+            writer_provider=provider,
             llm_url=os.environ.get("PAWN_LLM_URL", "http://localhost:8000/v1").rstrip("/"),
             llm_model=os.environ.get("PAWN_LLM_MODEL", "spark"),
             llm_api_key=os.environ.get("PAWN_LLM_API_KEY", ""),

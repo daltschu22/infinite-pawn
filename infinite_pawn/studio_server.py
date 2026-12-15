@@ -101,7 +101,7 @@ def _parse_active_activity(log_lines: list[str], running: bool) -> dict[str, Any
         if "Composed broadcast episode" in ln:
             activity["phase"] = "syncing"
             return activity
-        if "Switching Spark to LLM mode" in ln or SCRIPTED_RE.search(ln):
+        if "Writing scripts with OpenAI" in ln or "Switching Spark to LLM mode" in ln or SCRIPTED_RE.search(ln):
             activity["phase"] = "writing_scripts"
             m_sc = SCRIPTED_RE.search(ln)
             if m_sc:

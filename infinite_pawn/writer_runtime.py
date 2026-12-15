@@ -1,10 +1,11 @@
-"""Run the trained scriptwriter only for the duration of a writing batch."""
+"""Select the scriptwriter for a writing batch without changing the video or training backend."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
 import logging
+import os
 from pathlib import Path
 import re
 import shlex
@@ -18,6 +19,7 @@ import requests
 
 from .config import Settings
 from .spark_mode import SparkModeClient
+from .writer import OPENAI_EFFORT, OPENAI_MODEL, OPENAI_URL, WriterAPIError
 
 log = logging.getLogger(__name__)
 BASE = "Qwen3-14B-Q8_0.gguf"
@@ -66,9 +68,31 @@ def _wait_ready(proc: subprocess.Popen, url: str, adapter: str) -> None:
     raise RuntimeError(f"Writer did not become ready (exit {proc.poll()})")
 
 
+def openai_writer_settings(settings: Settings, model: str = OPENAI_MODEL) -> Settings:
+    """Resolve secrets only for writing. Never pass the key to the general LLM endpoint."""
+    key = os.environ.get("OPENAI_API_KEY", "").strip()
+    key_file = os.environ.get("PAWN_OPENAI_KEY_FILE", "").strip()
+    if not key and key_file:
+        try:
+            key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            raise WriterAPIError("Could not read PAWN_OPENAI_KEY_FILE") from None
+    if not key or any(c.isspace() for c in key):
+        raise WriterAPIError("Supply an OpenAI key via OPENAI_API_KEY or PAWN_OPENAI_KEY_FILE")
+    return replace(settings, writer_provider="openai", llm_url=OPENAI_URL, llm_model=model,
+                   llm_api_key=key, writer_lora="")
+
+
 @contextmanager
 def writer_settings(settings: Settings, mode: SparkModeClient) -> Iterator[Settings]:
-    """Legacy endpoints keep their mode. A managed writer owns the GPU until the batch exits."""
+    """Only local writers need a Spark mode switch."""
+    if settings.writer_provider == "openai":
+        cfg = openai_writer_settings(settings)
+        log.info("Writing scripts with OpenAI %s (effort=%s)", cfg.llm_model, OPENAI_EFFORT)
+        yield cfg
+        return
+    if settings.writer_provider != "local":
+        raise ValueError("PAWN_WRITER_PROVIDER must be openai or local")
     if not settings.writer_lora:
         if mode.configured and settings.spark_auto_switch:
             log.info("Switching Spark to LLM mode (%s) for script batching", settings.spark_llm_mode)

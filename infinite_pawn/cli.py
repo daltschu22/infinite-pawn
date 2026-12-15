@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 import json
 import logging
-import os
 from pathlib import Path
 import sys
 
@@ -31,7 +29,8 @@ from .server import create_app
 from .studio_jobs import StudioQueue, producer_lock
 from .studio_server import create_studio_app
 from .trainer import plan_lora, sync_and_train_lora
-from .writer import OPENAI_URL, EpisodeWriter, WriterAPIError
+from .writer import OPENAI_EFFORT, OPENAI_MODEL, EpisodeWriter, WriterAPIError
+from .writer_runtime import openai_writer_settings
 
 
 def _setup_logging(verbose: bool = False) -> None:
@@ -61,9 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     p_write.add_argument("--no-fallback", action="store_true", help="Fail instead of falling back if LLM is unreachable.")
 
     preview = sub.add_parser("preview-openai", help="Generate one reviewed script via OpenAI, without queuing or rendering.")
-    preview.add_argument("--model", default="gpt-6.3-astra")
-    preview.add_argument("--effort", choices=("low", "medium", "high"), default="low",
-                         help="Reasoning effort for every OpenAI writing and review call (default: low).")
+    preview.add_argument("--model", default=OPENAI_MODEL)
+    preview.add_argument("--effort", choices=("low", "medium", "high"), default=OPENAI_EFFORT,
+                         help="Reasoning effort for every OpenAI writing and review call (default: %(default)s).")
     preview.add_argument("--comedy", action="store_true")
     preview.add_argument("--item", default="", help="Optional item to use in the preview.")
     preview.add_argument("--length", choices=("full", "short", "mixed"), default="full")
@@ -181,15 +180,12 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings.from_env()
     if args.cmd == "preview-openai":
-        key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if not key:
-            parser.error("preview-openai requires OPENAI_API_KEY")
         # This path never constructs a producer, switches GPU mode or consumes a submission.
-        cfg = replace(settings, llm_model=args.model, llm_url=OPENAI_URL, llm_api_key=key,
-                      writer_lora="", episode_length=args.length)
-        writer = EpisodeWriter(cfg, load_show_bible(cfg.bible_path), openai_effort=args.effort)
-        recent = Store(cfg.db_path, read_only=True).recent_scripts(150) if cfg.db_path.is_file() else []
         try:
+            cfg = openai_writer_settings(settings, args.model)
+            cfg.episode_length = args.length
+            writer = EpisodeWriter(cfg, load_show_bible(cfg.bible_path), openai_effort=args.effort)
+            recent = Store(cfg.db_path, read_only=True).recent_scripts(150) if cfg.db_path.is_file() else []
             script = writer.write_episode(
                 requested_item=args.item.strip(), comedic=args.comedy, allow_fallback=False,
                 recent_items=[r["item_name"] for r in recent], recent_scripts=recent,
@@ -245,6 +241,8 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         return 0
 
     if args.cmd == "studio-work":
+        if settings.writer_provider == "openai":
+            logging.info("Studio scriptwriter configured for OpenAI %s (effort=%s)", OPENAI_MODEL, OPENAI_EFFORT)
         # The independent publisher timer picks up ready revisions, even during GPU work.
         StudioQueue(settings.db_path).process(EndlessProducer(settings, bible, store, publish_inline=False))
         return 0

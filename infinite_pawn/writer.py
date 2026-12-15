@@ -21,6 +21,8 @@ from .script_corpus import sample_real_deal_excerpts
 
 log = logging.getLogger(__name__)
 OPENAI_URL = "https://api.openai.com/v1"
+OPENAI_MODEL = "gpt-6.3-astra"
+OPENAI_EFFORT = "high"
 
 
 class WriterAPIError(RuntimeError):
@@ -476,7 +478,7 @@ def _choose_archetype(archetype_id: str | None = None, episode_length: str = "fu
 
 
 class EpisodeWriter:
-    def __init__(self, settings: Settings, bible: dict[str, Any], *, openai_effort: str = "low"):
+    def __init__(self, settings: Settings, bible: dict[str, Any], *, openai_effort: str = OPENAI_EFFORT):
         self.settings = settings
         self.bible = bible
         self.openai = not settings.writer_lora and settings.llm_url == OPENAI_URL
@@ -1053,7 +1055,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0),
                 "output_tokens": usage.get("completion_tokens", 0),
             })
-            log.info("OpenAI response %s, %s input and %s output tokens", body["model"],
+            log.info("OpenAI response %s (effort=%s), %s input and %s output tokens", body["model"],
+                     options.get("reasoning_effort"),
                      usage.get("prompt_tokens"), usage.get("completion_tokens"))
         if self.settings.writer_lora and body.get("model") != self.settings.writer_lora:
             raise RuntimeError("Unexpected model returned a scriptwriter response")
@@ -1319,7 +1322,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     user_prompt = self._build_user_prompt(
                         archetype=archetype, recent_items=recent_items or [],
                         ledger_items=[] if self.settings.writer_lora or self.openai else ledger_items or [],
-                        requested_item=requested_item, requested_price=requested_price, submitted_by=submitted_by,
+                        requested_item=requested_item, requested_price=requested_price,
+                        submitted_by="" if self.openai else submitted_by,
                         notes=notes, pitched_item=pitched_item, guest_matches=guest_matches, comedic=comedic,
                     )
                     history = recent_patterns((recent_scripts or [])[:24])
@@ -1451,6 +1455,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     self._review_episode(script, headers, plan)
                 script.script_review = "dialogue+comedy-v1" if script.comedy_angle else "dialogue-v1"
                 script.writer_lora = self.settings.writer_lora
+                if self.openai:
+                    script.writer_model = self.openai_usage[-1]["model"]
+                    script.writer_effort = self.openai_usage[-1]["reasoning_effort"] or ""
                 return script
             except WriterAPIError:
                 raise
@@ -1463,7 +1470,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     # next draft has no such transcript, so give it a fresh brief.
                     new_pitch = True
                 log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
-        if (comedic or not allow_fallback or self.settings.writer_lora) and last_exc is not None:
+        if (self.openai or comedic or not allow_fallback or self.settings.writer_lora) and last_exc is not None:
             raise last_exc
         return self.fallback_episode(
             requested_item=requested_item,

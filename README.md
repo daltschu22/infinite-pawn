@@ -7,7 +7,7 @@
 ## End-to-End Architecture
 
 ```text
-  OpenAI-compatible LLM (e.g. Qwen4-35B-FP8 on DGX Spark)
+  GPT-6.3 Astra at high reasoning effort or a local writer
           │  • Draft the item, cast, story and proposed terms
           │  • Lock speaker and price assignments, edit the words, review the final dialogue
           ▼
@@ -40,7 +40,7 @@ Requires Python 3.11+ and `ffmpeg`.
 ```bash
 pip install -e .
 cp .env.example .env
-# Edit .env with your DGX Spark SSH / LLM / mode-switch URLs
+# Configure the producer's writer credentials and Spark settings in .env
 ```
 
 ### 2. Provision all DGX Spark models & engines
@@ -137,18 +137,22 @@ The time estimate uses 113.3 seconds per standard step from a prior run and 63 s
 
 #### Writer
 
-To preview a single script with GPT-6.3 Astra, set `OPENAI_API_KEY` in the current shell. The preview uses the existing writer, dialogue editor and review steps. It reads recent scripts for duplicate checks and leaves the producer, queue and GPU alone.
+The default `PAWN_WRITER_PROVIDER=openai` uses GPT-6.3 Astra at high reasoning effort for ordinary deals, comedy and rewrites. Give the producer an `OPENAI_API_KEY` environment variable or set `PAWN_OPENAI_KEY_FILE` to a private file containing only the key. The environment variable takes precedence. Keep the key outside the checkout. The public player needs no credentials.
+
+OpenAI writing skips Spark mode changes. Dataset preparation still uses the configured local endpoint. Approved OpenAI scripts record `writer_model` and `writer_effort`. If generation fails, the worker reports the failure and leaves the slot pending for retry. Previously approved scripts keep their original content.
+
+For one preview, run the command below. It reads recent scripts for duplicate checks and leaves the queue and GPU alone.
 
 ```bash
 mkdir -p data
 infinite-pawn preview-openai --comedy > data/comedy-preview.json
 ```
 
-Use `--effort high` to request more reasoning on every call, including dialogue edits and reviews. The default is `low`, and `medium` is also available. Higher effort can increase latency and cost. Each response records the requested effort and the reasoning token count when available. Reasoning tokens are included in the output total.
+The preview defaults to the same high effort as production. Use `--effort low` or `--effort medium` to compare. Each response records the requested effort and the reasoning token count when available. Reasoning tokens are included in the output total.
 
-Leave off `--comedy` for an ordinary deal. Use `--item "A rusted bicycle with no wheels"` to try a specific premise. The command sends the show brief, selected item, relevant cast details, recurring dialogue patterns and draft material to OpenAI. It omits source transcripts. API calls are billable, including retries. The JSON output includes the reviewed script and token usage for each response.
+Leave off `--comedy` for an ordinary deal. Use `--item "A rusted bicycle with no wheels"` to try a specific premise. The writer sends the show brief, selected item, relevant cast details, recurring dialogue patterns and draft material to OpenAI. For submissions it includes the item, asking price and story notes. It omits submitter credits and source transcripts. API calls are billable, including retries. The preview JSON includes the reviewed script and token usage for each response.
 
-Set `PAWN_WRITER_LORA` in the producer's local `.env` to select a trained Qwen3-14B adapter. Leaving it empty uses the configured OpenAI-compatible endpoint. Training a new run leaves the selection unchanged.
+For local writing set `PAWN_WRITER_PROVIDER=local` and optionally select a Qwen3-14B adapter with `PAWN_WRITER_LORA`. Leaving the adapter empty uses the configured OpenAI-compatible endpoint. Older installations that already set a local endpoint or adapter retain that selection until a provider is specified. Training a new run leaves the selection unchanged.
 
 With the adapter selected, the producer loads the local Q8_0 base and F16 LoRA in llama.cpp for each writing batch. It clears the previous GPU workload through the configured mode switcher and starts a loopback server over SSH. The producer checks the base file, quantization, model alias, adapter file and scale before accepting requests. Full episode drafts use the adapter at scale 1. Pitching, dialogue corrections and review use the same base with the adapter explicitly set to 0. The server exits before rendering resumes. A failed adapter load stops writing. Studio can still render eligible queued scripts.
 
@@ -174,7 +178,8 @@ infinite-pawn test-writer --run-name pawn_stars_writer_v2
 # Provide the local base snapshot directory as a second argument if needed.
 ./scripts/prepare-writer-lora.sh pawn_stars_writer_v2
 
-# On the producer, put this setting in .env before starting the next worker.
+# To use the trained adapter, set both values in the producer's .env.
+PAWN_WRITER_PROVIDER=local
 PAWN_WRITER_LORA=pawn_stars_writer_v2
 ```
 
