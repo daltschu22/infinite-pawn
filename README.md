@@ -168,6 +168,10 @@ On the producer, the local Studio shows queued scripts, render estimates, saved 
 
 The compositor uses a 24 fps edit clock and aligns keyframes to four-second boundaries. The broadcaster probes packet timestamps, copies compatible video and falls back to transcoding older masters. It retains superseded HLS caches for at least a day after their replacement, protecting any generation in the current broadcast timeline.
 
+To keep a fixed lineup, set `PAWN_ACTIVE_EPISODES` to the current number of published episodes on the producer. The default of `0` disables rotation. Once the lineup is full, each newly published ID replaces the episode with the oldest completion time. The publisher verifies the new HLS segments before it changes the lineup. Retries and edits to an existing ID keep their slot.
+
+Studio hides retired episodes and preserves batch history. The publisher waits at least 15 minutes and checks the broadcast clock before removing the old MP4, thumbnail and HLS cache from the station. The NAS archive and source material stay intact. The publisher timer handles this cleanup even after the last episode in a batch.
+
 The writer reviews the last 24 deals for repetition and checks spoken length after expanding prices. Each new take passes a packet and decode check before entering the clip cache. A saved take requires matching generation inputs and content hashes for reuse. Unsigned takes from older workspaces are rebuilt on a requested rerender.
 
 - Run `infinite-pawn sync-coolify --pending-only` to retry unpublished episodes when automatic sync is enabled. Studio relies on the independent one-minute publisher timer. Each pending revision is sent separately. Run `infinite-pawn sync-coolify` for full reconciliation.

@@ -135,7 +135,7 @@ class StudioQueue:
                        count(CASE WHEN e.status = 'rendering' THEN 1 END) AS rendering,
                        count(CASE WHEN e.status = 'archiving' THEN 1 END) AS archiving,
                        count(CASE WHEN e.status = 'failed' THEN 1 END) AS failed,
-                       count(CASE WHEN e.status = 'ready' THEN 1 END) AS finished
+                       count(CASE WHEN e.status IN ('ready','retired') THEN 1 END) AS finished
                 FROM studio_batches b LEFT JOIN studio_batch_episodes m ON m.batch_id = b.id
                 LEFT JOIN episodes e ON e.episode_id = m.episode_id
                 WHERE b.status != 'complete' OR b.id IN (SELECT id FROM studio_batches ORDER BY rowid DESC LIMIT 10)
@@ -196,7 +196,7 @@ class StudioQueue:
             # wait for the entire queue to finish, or skip a manual Studio retry.
             now = time.time()
             eligible = [row for row in self.episodes(batch_id)
-                        if row["status"] != "ready" and row["attempts"] < MAX_RENDER_ATTEMPTS
+                        if row["status"] not in ("ready", "retired") and row["attempts"] < MAX_RENDER_ATTEMPTS
                         and row["retry_after"] <= now and archive_retry.get(row["episode_id"], 0) <= now]
             if not eligible:
                 break
@@ -228,8 +228,8 @@ class StudioQueue:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             unfinished = conn.execute("""
-                SELECT count(*) AS total, count(CASE WHEN e.status = 'ready' THEN 1 END) AS ready,
-                       count(CASE WHEN e.status != 'ready' AND coalesce(f.attempts, 0) < ? THEN 1 END) AS retryable
+                SELECT count(*) AS total, count(CASE WHEN e.status IN ('ready','retired') THEN 1 END) AS ready,
+                       count(CASE WHEN e.status NOT IN ('ready','retired') AND coalesce(f.attempts, 0) < ? THEN 1 END) AS retryable
                 FROM studio_batch_episodes m JOIN episodes e USING (episode_id)
                 LEFT JOIN studio_render_failures f USING (episode_id) WHERE m.batch_id = ?
             """, (MAX_RENDER_ATTEMPTS, batch_id)).fetchone()

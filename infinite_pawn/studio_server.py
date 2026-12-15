@@ -594,7 +594,7 @@ def create_studio_app(
     @app.get("/api/studio/episodes/{episode_id}")
     def api_studio_episode_detail(episode_id: str) -> dict[str, Any]:
         ep = store.get_episode(episode_id)
-        if not ep:
+        if not ep or ep.status == "retired":
             raise HTTPException(status_code=404, detail="Episode not found")
         ep_dir = cfg.episodes_dir / ep.episode_id
         clips = []
@@ -623,7 +623,7 @@ def create_studio_app(
     @app.get("/api/studio/episodes/{episode_id}/video")
     def api_studio_episode_video(episode_id: str) -> FileResponse:
         ep = store.get_episode(episode_id)
-        if not ep:
+        if not ep or ep.status == "retired":
             raise HTTPException(status_code=404, detail="Episode not found")
         mp4 = Path(ep.video_path) if ep.video_path and Path(ep.video_path).is_file() else (cfg.episodes_dir / ep.episode_id / "episode.mp4")
         if not mp4.is_file():
@@ -633,7 +633,7 @@ def create_studio_app(
     @app.get("/api/studio/episodes/{episode_id}/thumb")
     def api_studio_episode_thumb(episode_id: str) -> FileResponse:
         ep = store.get_episode(episode_id)
-        if not ep:
+        if not ep or ep.status == "retired":
             raise HTTPException(status_code=404, detail="Episode not found")
         ep_dir = cfg.episodes_dir / ep.episode_id
         for cand, mime in (

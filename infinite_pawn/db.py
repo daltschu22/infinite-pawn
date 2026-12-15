@@ -69,6 +69,14 @@ class Store:
                     episode_id TEXT PRIMARY KEY, revision TEXT NOT NULL, published_at TEXT, error TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS episode_retirements (
+                    episode_id TEXT PRIMARY KEY,
+                    revision TEXT NOT NULL,
+                    retired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    cleanup_after TEXT NOT NULL DEFAULT (datetime('now', '+15 minutes')),
+                    removed_at TEXT
+                );
+
                 CREATE TABLE IF NOT EXISTS episode_openings (
                     episode_id TEXT PRIMARY KEY,
                     cue TEXT NOT NULL
@@ -395,6 +403,11 @@ class Store:
                 WHERE episode_publication.published_at IS NULL OR episode_publication.revision < excluded.revision""",
                 [(key, value["rendered_at"], message[:500]) for key, value in pending.items() if not value["published_at"]])
 
+    def station_cleanup_due(self) -> bool:
+        with self._connect() as conn:
+            return conn.execute("""SELECT 1 FROM episode_retirements WHERE removed_at IS NULL
+                                AND cleanup_after <= CURRENT_TIMESTAMP LIMIT 1""").fetchone() is not None
+
     def ready_runtime_sec(self) -> float:
         with self._connect() as conn:
             return conn.execute("SELECT COALESCE(SUM(duration_sec), 0) FROM episodes WHERE status = 'ready'").fetchone()[0]
@@ -406,7 +419,7 @@ class Store:
             rows = conn.execute(
                 """
                 SELECT * FROM episodes
-                WHERE (? IS NULL OR status = ?)
+                WHERE status != 'retired' AND (? IS NULL OR status = ?)
                   AND (? = '' OR instr(lower(title || ' ' || item_name || ' ' || episode_id), lower(?)) > 0)
                 ORDER BY CASE WHEN ? = 'ready' THEN COALESCE(julianday(rendered_at), julianday(created_at)) END DESC,
                          created_at DESC, episode_id DESC LIMIT ? OFFSET ?

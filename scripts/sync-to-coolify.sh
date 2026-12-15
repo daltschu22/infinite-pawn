@@ -21,16 +21,20 @@
 set -euo pipefail
 
 PRUNE=0
+CLEANUP=0
 ONLY_ID=""
 if [ "$#" -eq 2 ] && [ "$1" = "--episode" ]; then
   [[ "$2" =~ ^[A-Za-z0-9_-]+$ ]] || exit 2
   ONLY_ID="$2"
   shift 2
+elif [ "$#" -eq 1 ] && [ "$1" = "--cleanup" ]; then
+  CLEANUP=1
+  shift
 elif [ "${1:-}" = "--prune" ]; then
   PRUNE=1
   shift
 elif [ "$#" -gt 0 ]; then
-  echo "Usage: $0 [--episode episode_id | --prune [episode_id ...]]" >&2
+  echo "Usage: $0 [--episode episode_id | --prune [episode_id ...] | --cleanup]" >&2
   exit 2
 fi
 
@@ -76,7 +80,7 @@ NEEDED_TSV="$(mktemp)"
 trap 'rm -f "$TMP_JSON" "$PULLED_JSON" "$NEEDED_TSV"' EXIT
 
 # 1. Export ready local episodes + local scripted submissions list
-ONLY_ID="$ONLY_ID" python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
+CLEANUP="$CLEANUP" ONLY_ID="$ONLY_ID" python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
 import json, os, re, sqlite3, sys
 from pathlib import Path
 
@@ -86,8 +90,20 @@ conn.row_factory = sqlite3.Row
 
 ready_eps = []
 target = os.environ["ONLY_ID"]
+cleanup = os.environ["CLEANUP"] == "1"
+limit = int(os.environ.get("PAWN_ACTIVE_EPISODES") or 0)
+if limit < 0:
+    raise ValueError("PAWN_ACTIVE_EPISODES must be nonnegative")
+published, due = {}, {}
+if limit:
+    published = dict(conn.execute("""SELECT e.episode_id, e.rendered_at FROM episodes e
+        JOIN episode_publication p ON p.episode_id=e.episode_id AND p.revision=e.rendered_at
+        WHERE e.status='ready' AND p.published_at IS NOT NULL"""))
+    due = dict(conn.execute("""SELECT r.episode_id, r.revision FROM episode_retirements r
+        JOIN episodes e ON e.episode_id=r.episode_id AND e.rendered_at=r.revision
+        WHERE e.status='retired' AND r.removed_at IS NULL AND r.cleanup_after<=CURRENT_TIMESTAMP"""))
 query = "SELECT * FROM episodes WHERE status = 'ready' AND (? = '' OR episode_id = ?) ORDER BY created_at ASC"
-for row in conn.execute(query, (target, target)):
+for row in (() if cleanup else conn.execute(query, (target, target))):
     ep_id = row["episode_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+", ep_id):
         raise SystemExit("Invalid episode ID in catalog")
@@ -111,7 +127,7 @@ for row in conn.execute(query, (target, target)):
 
 if target and not ready_eps:
     raise SystemExit("Requested episode is no longer ready")
-handled_subs = [] if target else [
+handled_subs = [] if target or cleanup else [
     dict(row)
     for row in conn.execute(
         "SELECT item_name, asking_price, submitted_by, created_at, status, episode_id "
@@ -119,7 +135,11 @@ handled_subs = [] if target else [
     )
 ]
 
-out_json.write_text(json.dumps({"episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag, "withdraw": sys.argv[5:], "local_ids": [] if target else [r[0] for r in conn.execute("SELECT episode_id FROM episodes")]}), encoding="utf-8")
+out_json.write_text(json.dumps({
+    "episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag,
+    "withdraw": sys.argv[5:], "limit": limit, "published": published, "due": due,
+    "local_ids": [r[0] for r in conn.execute("SELECT episode_id FROM episodes")] if prune_flag else [],
+}), encoding="utf-8")
 print(f"Found {len(ready_eps)} ready local episode(s).")
 __EXPORT__
 
@@ -182,17 +202,22 @@ while IFS=$'\t' read -r ep_id rel_name byte_count local_path <&3; do
 done 3< "$NEEDED_TSV"
 
 # 4. Merge ready episodes into Coolify SQLite DB (preserving votes/channel_state/submissions) & fetch pending viewer submissions
-MERGE_PY_B64="$(base64 -w0 <<'__MERGE__'
-import json, sqlite3, sys
+MERGE_PY_B64="$({ cat "$ROOT_DIR/scripts/station-retention.py"; cat <<'__MERGE__'
+import sqlite3, sys
 
 payload = json.loads(sys.stdin.read())
 conn = sqlite3.connect("/data/infinite_pawn.db", timeout=30)
 conn.row_factory = sqlite3.Row
 conn.execute("PRAGMA journal_mode=WAL;")
 
+root = Path("/data/episodes")
+new = prepare_replacements(conn, payload, root)
+conn.execute("BEGIN IMMEDIATE")
 upserted = 0
 for ep in payload.get("episodes", []):
     ep_id = ep["episode_id"]
+    if conn.execute("SELECT 1 FROM episodes WHERE episode_id=? AND status='retired'", (ep_id,)).fetchone():
+        continue
     conn.execute(
         """
         INSERT INTO episodes (
@@ -262,12 +287,15 @@ for old_id in payload.get("withdraw", []):
         raise SystemExit("Refusing to withdraw a local episode")
     pruned += conn.execute("UPDATE episodes SET status = 'withdrawn' WHERE episode_id = ? AND status = 'ready'", (old_id,)).rowcount
 
+retired = rotate(conn, payload, new)
 conn.commit()
+removed = remove_expired(conn, root, payload["due"])
 pending = [dict(r) for r in conn.execute("SELECT * FROM submissions WHERE status = 'pending' ORDER BY id ASC")]
 total_ready = conn.execute("SELECT COUNT(*) FROM episodes WHERE status = 'ready'").fetchone()[0]
-print(json.dumps({"upserted": upserted, "pruned": pruned, "remote_ready": total_ready, "pending_submissions": pending}))
+print(json.dumps({"upserted": upserted, "pruned": pruned, "remote_ready": total_ready, "pending_submissions": pending,
+                  "retired": retired, "removed": removed}))
 __MERGE__
-)"
+} | base64 -w0)"
 
 ssh -o BatchMode=yes "$COOLIFY_SSH" \
   "$DOCKER_CMD exec -i '$CID' python3 -c \"import base64; exec(base64.b64decode('${MERGE_PY_B64}').decode())\"" \
@@ -288,6 +316,15 @@ for ep in json.load(open(sent_path))["episodes"]:
                     ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision,
                     published_at=excluded.published_at, error='' WHERE episode_publication.revision != excluded.revision
                     OR episode_publication.published_at IS NULL""", (ep["episode_id"], ep["rendered_at"]))
+
+for key, revision in res["retired"].items():
+    if conn.execute("""UPDATE episodes SET status='retired' WHERE episode_id=?
+                     AND status='ready' AND rendered_at=?""", (key, revision)).rowcount:
+        conn.execute("""INSERT OR IGNORE INTO episode_retirements(episode_id, revision)
+                        VALUES (?, ?)""", (key, revision))
+        print(f"Retired {key} from the active lineup")
+for key in res["removed"]:
+    conn.execute("UPDATE episode_retirements SET removed_at=CURRENT_TIMESTAMP WHERE episode_id=?", (key,))
 
 imported = 0
 for sub in res.get("pending_submissions", []):

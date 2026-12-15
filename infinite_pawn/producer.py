@@ -30,18 +30,23 @@ log = logging.getLogger(__name__)
 
 def publish_catalog(settings: Settings, store: Store, *, pending_only: bool = False) -> None:
     pending = store.publication_status()
-    if pending_only and not any(not row["published_at"] for row in pending.values()):
+    cleanup_only = pending_only and not any(not row["published_at"] for row in pending.values())
+    if cleanup_only and not (settings.active_episodes and store.station_cleanup_due()):
         return
     script = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
     env = dict(os.environ, PAWN_DATA_DIR=str(settings.data_dir), PAWN_COOLIFY_SSH=settings.coolify_ssh,
-               PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid)
+               PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid, PAWN_ACTIVE_EPISODES=str(settings.active_episodes))
     # The automatic publisher isolates file errors and acknowledgements by revision.
     # An explicit full sync still reconciles the whole library (including submissions).
     targets = [key for key, row in pending.items() if not row["published_at"]] if pending_only else [None]
+    if cleanup_only:
+        targets = [None]
     failures = []
     for target in targets:
         args = ["bash", str(script)]
-        if target is not None:
+        if cleanup_only:
+            args.append("--cleanup")
+        elif target is not None:
             args.extend(["--episode", target])
         try:
             result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=600)
@@ -129,7 +134,7 @@ class EndlessProducer:
     def render_episode(self, episode_id: str, *, skip_existing: bool = True) -> tuple[str, float]:
         """Render and compose one scripted episode into a broadcast MP4."""
         rec = self.store.get_episode(episode_id)
-        if not rec:
+        if not rec or rec.status == "retired":
             raise ValueError(f"Episode not found: {episode_id}")
         script = EpisodeScript.from_dict(json.loads(rec.script_json))
 
