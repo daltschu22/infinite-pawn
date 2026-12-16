@@ -17,6 +17,8 @@ CHECK_VERSION = "small.en-1"
 # Catch dropped scales before normalization can turn a misread bid into a match.
 _UNIT = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|\d)"
 _BROKEN_AMOUNT = re.compile(rf"\b{_UNIT}\s+{_UNIT}\s+(?:hundred|thousand|million|billion)\b", re.I)
+_PAST_QUESTION = re.compile(r"\b(what|where|when|why|how)['’]d\b", re.I)
+_MAITRE_D = re.compile(r"\bma[iî]tre d['’]s\b", re.I)
 
 
 def malformed_price(line: str, heard: str) -> bool:
@@ -65,25 +67,47 @@ def verify_speech(data: Path, clip: Path, line: str) -> dict:
 def _normalized(normalize, line: str) -> str:
     # Word timestamps can separate the thousands token, e.g. "$1" and ",200".
     line = re.sub(r"(?<=\d)\s+,(?=\d{3}\b)", ",", line)
+    # The normalizer otherwise expands "what'd I" to "what would I".
+    line = _PAST_QUESTION.sub(r"\1 did", line)
+    text = normalize(line.replace("’", "'")).replace("$", "")
+    text = re.sub(r"\b(?:maitre|may truh) (?:ds|dees)\b", "maitre ds", text)
     # Whisper can transcribe the same contraction as "em" or "them".
-    return re.sub(r"\bem\b", "them", normalize(line).replace("$", ""))
+    return re.sub(r"\bem\b", "them", text)
 
 
 def _pronunciation(line: str, expected: str, recognized: str) -> str:
-    """If the first part of a compound was clear, cue that boundary on the next take."""
+    """Cue articulation on the next take using only the approved words."""
+    if f" {expected} " in f" {recognized} ":
+        # Extra speech around an intact line gets a timing adjustment instead.
+        return ""
     wanted, heard = expected.split(), recognized.split()
+    cue = line
+    if wanted.count("did") > heard.count("did"):
+        cue = _PAST_QUESTION.sub(r"\1 did", cue)
+    # Split a lost "will" or a name swallowed by its contraction ("Nina'll").
+    if (wanted.count("will") > heard.count("will")
+            or any(w.lower() not in heard for w in re.findall(r"\b(\w+)['’]ll\b", line, re.I))):
+        cue = re.sub(r"(?<=\w)['’]ll\b", " will", cue, flags=re.I)
+    if "maitre ds" not in recognized:
+        cue = _MAITRE_D.sub("may-truh dee's", cue)
     for op, i, j, start, end in SequenceMatcher(None, wanted, heard).get_opcodes():
-        if op != "replace" or j != i + 1 or end - start < 2:
+        if op != "replace" or j != i + 1:
             continue
         word, prefix = wanted[i], heard[start]
+        if end == start + 1 and {word, prefix} == {"him", "them"}:
+            # Both reduce to a weak syllable. Stress the scripted pronoun,
+            # never silently treat a change of recipient as a match.
+            pattern = r"\bhim\b" if word == "him" else r"(?:\bthem|(?<!\w)['’]em)\b"
+            cue = re.sub(pattern, word.upper(), cue, flags=re.I)
+        if end - start < 2:
+            continue
         if (word.isalpha() and len(word) >= 8 and word.startswith(prefix)
                 and 3 <= len(prefix) <= len(word) - 3):
-            # Only insert a space in the original line. Never feed ASR text to the generator.
-            match = re.search(rf"\b{re.escape(word)}\b", line, re.I)
+            match = re.search(rf"\b{re.escape(word)}\b", cue, re.I)
             if match:
                 split = match.start() + len(prefix)
-                return line[:split] + " " + line[split:]
-    return ""
+                cue = cue[:split] + " " + cue[split:]
+    return cue if cue != line else ""
 
 
 def different(expected: str, heard: str) -> bool:
@@ -107,12 +131,16 @@ def different(expected: str, heard: str) -> bool:
         return not any(word.isalpha() and len(word) >= 8 and word == long[i] + long[i + 1]
                        and short[:i] == long[:i] and short[i + 1:] == long[i + 2:]
                        for i, word in enumerate(short))
-    # Allow one similarly spelled substitution in a longer utterance.
     # Extra words, particularly before/after the scripted line, must fail.
-    if len(wanted) < 7 or len(wanted) != len(got):
+    if len(wanted) != len(got):
         return True
     changes = [(a, b) for a, b in zip(wanted, got) if a != b]
-    if len(changes) != 1:
+    # Whisper often spells the cast nickname "Haas". Require the rest
+    # of the line to match, even if another word sounds similar.
+    if changes == [("hoss", "haas")]:
+        return False
+    # Allow one similarly spelled substitution in a longer utterance.
+    if len(wanted) < 7 or len(changes) != 1:
         return True
     a, b = changes[0]
     # Keep short changes like "them" to "him" and "can" to "can't" out
