@@ -49,10 +49,16 @@ class Line:
 OPENING = """Usually the shop asks what the customer brought and where they got it.
 Sometimes the seller starts. Give the seller time to tell that story before naming a price."""
 
+CLOSING = """Let us hear whether the deal happens. Finish with a separate customer exit_interview
+in the parking lot about what the outcome means to them."""
+
 
 def plan(raw: dict, cast: dict) -> list[Line]:
     """Freeze the deal before the dialogue editor runs. Only keep feasible intermediate bids."""
     shots = raw["shots"]
+    if (not shots or shots[-1]["beat"] != "exit_interview" or shots[-1]["speaker"] != "customer"
+            or any(s["beat"] == "exit_interview" for s in shots[:-1])):
+        raise ValueError(CLOSING)
     staff = [s for s in shots if s["speaker"] in cast]
     if not staff:
         raise ValueError("The deal needs a shop employee")
@@ -78,11 +84,9 @@ def plan(raw: dict, cast: dict) -> list[Line]:
     appraisal = next((s for s in reversed(appraisals) if s["beat"] == "expert_appraisal"),
                      appraisals[-1] if appraisals else None)
     ask, value, final = raw["asking_price"], raw["appraised_value"], raw["final_offer"]
-    # The seller can answer the offer and leave the last laugh to someone else.
-    replies = [s for s in shots if s["speaker"] == "customer" and s["index"] > last["index"]]
-    if final and not replies:
-        raise ValueError("Give the seller a chance to respond after the final offer")
-    decision = next((s for s in replies if s["beat"] == "customer_final"), replies[-1] if replies else None)
+    # A coworker can still get the last word at the counter before the interview.
+    decision = next((s for s in shots if s["speaker"] == "customer" and s["beat"] == "customer_final"
+                     and s["index"] > last["index"]), shots[-1])
     if not 0 <= final <= ask or ask <= 0 or (raw["deal_closed"] and not final):
         raise ValueError("The shop offer must fit the ask, and an accepted deal requires a positive offer")
     if value and final > value:
@@ -114,6 +118,8 @@ def plan(raw: dict, cast: dict) -> list[Line]:
                 purpose = "accept the shop's final offer"
             else:
                 purpose = "decline the shop's final offer"
+        elif beat == "exit_interview":
+            purpose = "reflect on what this outcome means to me outside the shop"
         elif shot["index"] < last["index"] and speaker == "customer" and beat in closing:
             purpose = "hold out for a better offer, do not accept yet"
         elif shot["index"] < last["index"] and final and beat in bids | counters:
@@ -358,4 +364,5 @@ accept the improved final offer. Only the last shop offer determines the outcome
 Check the meaning of the words around the labels. Flag a speaker buying instead of selling,
 an extra spoken bid, a specialist appearing before a call, or a decision that contradicts the deal.
 For loans the shop holds the item. Taking the item home to think counts as declining today's offer.
-The decision can be at the counter or in the exit interview. If the exchange makes sense, accept it."""
+The listener must hear whether the deal happened, at the counter or in the exit interview.
+If the exchange makes sense, accept it."""

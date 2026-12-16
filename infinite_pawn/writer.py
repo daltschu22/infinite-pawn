@@ -630,7 +630,8 @@ Deal type: {deal}. {casting} {expert}
 Available speakers: customer, {staff}. Use staff keys in speaker and their names in dialogue.
 Use these beat labels as needed: counter_question, walk_in, customer_story, buyer_history,
 customer_ask (once), haggle_open, customer_counter, buyer_pushback, haggle_close (last shop offer),
-customer_final, exit_interview. Let the customer give the decision.
+customer_final. Let the customer give the decision.
+{negotiation.CLOSING}
 Write prices as dollar figures in dialogue and integers in the matching fields. Use new_price
 for intermediate bids only. Keep actions and camera directions brief and filmable."""
 
@@ -724,8 +725,8 @@ Available shop staff (speaker key, on-screen name and role):
 Choose the buyer after choosing the item. Match the job to the person: a hands-on test, a resale decision, or historical identification. Use actual staff keys for speakers and their on-screen names in dialogue and action. A buyer or coworker is a job in this scene.
 Use whoever would naturally handle this deal. Any of the staff can take the lead, make a call or negotiate.
 Let the seller's object and the shop's offer carry the conversation. The speaker assignments and cuts below
-are suggestions. Keep the walk-in, the decision and any requested specialist visit. Skip banter, extra
-counteroffers or a confessional when they add nothing.
+are suggestions. Keep the walk-in, the decision and any requested specialist visit.
+{negotiation.CLOSING}
 {negotiation.OPENING}
 Follow the suggested opening speaker. Use counter_question for shop questions and walk_in for the
 customer's introduction. Include exactly one customer_ask turn after the story and before any specialist
@@ -1565,7 +1566,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     self._review_episode(script, headers, plan)
                 if self.ref2va:
                     script = self._review_video(script, raw, headers, full)
-                script.script_review = "story+comedy-v4" if script.comedy_angle else "story-v3"
+                script.script_review = "story+comedy-v5" if script.comedy_angle else "story-v4"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:
                     script.writer_model = self.openai_usage[-1]["model"]
