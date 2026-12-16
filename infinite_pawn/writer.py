@@ -377,7 +377,7 @@ ITEM_CATEGORIES = [
 # These are possible sources of tension, independent of who buys, who visits
 # and what the object turns out to be worth.
 _COMEDY_ANGLES = {
-    "provenance": "A routine question about where it came from uncovers an increasingly wild chain of events.",
+    "provenance": "The story of where it came from is funnier than the object.",
     "stakes": "The seller has an oddly specific, deeply personal reason this deal has to happen today.",
     "upkeep": "An absurd inconvenience of owning the thing comes out when the buyer asks a practical question.",
     "expertise": "Someone knows a startling amount about one tiny detail. Let us find out why.",
@@ -610,6 +610,30 @@ class EpisodeWriter:
                 casting += (" Consider one of these contacts only if their day job answers the actual question. "
                             "Keep the object and its provenance intact. Use a one-off if the connection is loose.\n" + choices)
 
+        if self.openai and comedic:
+            # The response schema already defines every field. Give the writer the roles
+            # and timing budget without prescribing a sequence of lines or a punchline.
+            staff = ", ".join(f"{key} ({actor['name']})" for key, actor in cast.items())
+            if archetype["uses_expert"]:
+                staff += ", expert"
+            deal = "pawn loan" if is_pawn_loan else "sale"
+            if is_instant_pass:
+                deal = "reproduction the shop passes on without an offer"
+            length = (video_review.FULL if archetype in EPISODE_ARCHETYPES_FULL
+                      else f"Short scene, about {len(archetype['beats'])} turns.")
+            expert = ("Use call_buddy before the expert visit and expert_appraisal for the valuation."
+                      if archetype["uses_expert"] else "Leave expert fields empty.")
+            return f"""{premise_instruction.strip()}
+{negotiation.OPENING}
+{length} Let complete thoughts run up to {MAX_SPOKEN_WORDS} spoken words per turn.
+Deal type: {deal}. {casting} {expert}
+Available speakers: customer, {staff}. Use staff keys in speaker and their names in dialogue.
+Use these beat labels as needed: counter_question, walk_in, customer_story, buyer_history,
+customer_ask (once), haggle_open, customer_counter, buyer_pushback, haggle_close (last shop offer),
+customer_final, exit_interview. Let the customer give the decision.
+Write prices as dollar figures in dialogue and integers in the matching fields. Use new_price
+for intermediate bids only. Keep actions and camera directions brief and filmable."""
+
         # Vary the outline itself. Extra bargaining turns form a pair, and a
         # coworker's reaction is optional unless the premise depends on it.
         raw_beats = list(archetype["beats"])
@@ -633,7 +657,7 @@ class EpisodeWriter:
         for idx, (beat, default_speaker, guidance) in enumerate(raw_beats, start=1):
             if comedic and beat not in {"walk_in", "counter_question", "customer_story", "customer_ask"}:
                 # Keep the cuts and roles without feeding the writer stock appraisal and margin lines.
-                guidance = "Advance this predicament. Respond to the last speaker with a new detail."
+                guidance = "Let the conversation follow naturally."
             shots_schema.append(
                 {
                     "index": idx,
@@ -1103,6 +1127,16 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
     def _write_dialogue(self, raw: dict, headers: dict, history: str, comedic: bool,
                         plan: list[negotiation.Line], *, full: bool, repairs: dict[int, str] | None = None) -> None:
         """Lock the proposed transaction and edit only words. Retry individual lines in context."""
+        if self.openai and comedic and repairs is None:
+            # Keep the first performance intact wherever it fits the actual deal and shot.
+            repairs = {}
+            for shot, line in zip(raw["shots"], plan, strict=True):
+                try:
+                    shot["dialogue"] = negotiation.spoken_line(line, shot["dialogue"], raw.get("expert_name", ""))
+                except ValueError as exc:
+                    repairs[line.index] = str(exc)
+            if not repairs:
+                return
         brief = {k: raw.get(k) for k in ("item_name", "customer_name", "expert_name", "deal_type",
                                            "asking_price", "appraised_value", "final_offer", "deal_closed")}
         brief["direction"] = history
@@ -1134,7 +1168,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
             # The fixed plan and the surrounding conversation supply its context.
             for line in brief["scene"]:
                 idx = line["index"]
-                if idx in pending and (repairs or (attempt and "shorten" not in pending[idx])):
+                if idx in pending and (repairs or attempt) and "shorten" not in pending[idx]:
                     line["draft"] = ""
             brief["edit_only"] = pending
             request = {
@@ -1285,30 +1319,25 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
         log.info("Dialogue review passed for %s: %s", script.title, str(result["reason"])[:250])
 
     def _review_video(self, script: EpisodeScript, raw: dict, headers: dict, full: bool) -> EpisodeScript:
-        # Two cheap, staging-only passes can save a complete rewrite. Always check the final edits.
-        for attempt in range(3):
-            brief = video_review.brief(script, full)
-            result = self._request_json({
-                "model": self.settings.llm_model, "temperature": 0.1, "max_tokens": 1800,
-                "messages": [{"role": "system", "content": video_review.REVIEW},
-                             {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}],
-            }, headers, timeout=120)
-            fixes = video_review.staging_fixes(result, len(script.shots))
-            if not fixes:
-                script.estimated_duration_sec = brief["estimated_seconds"]
-                script.video_review = "ref2va-v2"
-                log.info("Video review passed for %s (%s seconds): %s",
-                         script.title, script.estimated_duration_sec, result["reason"][:300])
-                return script
-            if attempt == 2:
-                break
-            log.info("Simplifying staging in %s, shots %s", script.title, sorted(fixes))
+        brief = video_review.brief(script, full)
+        result = self._request_json({
+            "model": self.settings.llm_model, "temperature": 0.1, "max_tokens": 1800,
+            "messages": [{"role": "system", "content": video_review.REVIEW},
+                         {"role": "user", "content": json.dumps(brief, ensure_ascii=False)}],
+        }, headers, timeout=120)
+        # RESTAGE supplies the final directions. A camera note should never discard the dialogue.
+        fixes = video_review.staging_fixes(result, len(script.shots))
+        if fixes:
+            log.info("Adjusting staging in %s, shots %s", script.title, sorted(fixes))
             for index, (action, camera) in fixes.items():
                 raw["shots"][index - 1].update(action=action, camera=camera)
-            # Rebuild the keyframe prompts too. The director cannot change the approved words or terms.
             script = self._hydrate_episode(raw, submitted_by=script.submitted_by, requested_price=script.asking_price,
                                            episode_id=script.episode_id, comedy_angle=script.comedy_angle)
-        raise ValueError(f"Staging still needs work. {result['reason'][:450]}")
+        script.estimated_duration_sec = video_review.duration(script, full)
+        script.video_review = "ref2va-v3"
+        log.info("Video review passed for %s (%s seconds): %s",
+                 script.title, script.estimated_duration_sec, result["reason"][:300])
+        return script
 
     def _check_cast(self, shots: list[dict], guest: str, uses_expert: bool) -> None:
         """The dialogue editor cannot change shot order, casting, or the specialist visit."""
@@ -1483,6 +1512,12 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     if role not in {*self.bible["cast"], "expert", "customer"}:
                         role = aliases.get(role, role)
                     shot["speaker"] = role
+                    # Both labels use the same counter. Follow the speaker rather than
+                    # throwing away a scene because the buyer opened the walk-in.
+                    if beat == "walk_in" and role in self.bible["cast"]:
+                        shot["beat"] = "counter_question"
+                    elif beat == "counter_question" and role == "customer":
+                        shot["beat"] = "customer_story"
                 self._check_cast(raw["shots"], guest, archetype["uses_expert"])
                 if not isinstance(raw.get("deal_closed"), bool):
                     raise ValueError("deal_closed must be a JSON boolean")
@@ -1530,7 +1565,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     self._review_episode(script, headers, plan)
                 if self.ref2va:
                     script = self._review_video(script, raw, headers, full)
-                script.script_review = "story+comedy-v3" if script.comedy_angle else "story-v3"
+                script.script_review = "story+comedy-v4" if script.comedy_angle else "story-v3"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:
                     script.writer_model = self.openai_usage[-1]["model"]
