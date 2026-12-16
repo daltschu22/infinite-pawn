@@ -42,7 +42,7 @@ class ShotSpec:
             voice_description=str(raw.get("voice_description", "")),
             dialogue=str(raw["dialogue"]),
             action=str(raw.get("action", "")),
-            camera=str(raw.get("camera", "medium shot, steady broadcast camera")),
+            camera=str(raw.get("camera", "medium shot, subtle handheld broadcast camera motion")),
             keyframe_prompt=str(raw.get("keyframe_prompt", "")),
             include_item=bool(raw.get("include_item", True)),
             cast_refs=list(raw.get("cast_refs", [])),

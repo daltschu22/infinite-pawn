@@ -627,8 +627,8 @@ class EpisodeWriter:
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
                     "dialogue": f"Short draft line: {_outline(guidance)}",
-                    "action": "A natural reaction to the conversation, under 6 words",
-                    "camera": "Brief stable shot framing",
+                    "action": "Concrete physical gesture/expression while speaking.",
+                    "camera": "Broadcast reality-TV shot framing.",
                 }
             )
 
@@ -858,7 +858,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             cast_refs = cast_refs[:2]
 
             action = str(rs.get("action", "")).strip()
-            camera = str(rs.get("camera", "medium shot, steady broadcast camera")).strip()
+            camera = str(rs.get("camera", "medium shot, subtle handheld broadcast camera")).strip()
 
             ref_parts = []
             img_num = 2
@@ -895,7 +895,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 )
             elif cfg["set_name"] == "parking_lot":
                 scene_clause = (
-                    f"Tight waist-up steady broadcast television outdoor interview of {ref_parts[0]} "
+                    f"Tight waist-up handheld broadcast television outdoor interview of {ref_parts[0]} "
                     f"in the bright Las Vegas parking lot from image 1{item_clause}, building and palm trees "
                     f"heavily blurred out of focus behind them, talking slightly off-camera."
                 )
@@ -1272,7 +1272,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             fixes = video_review.staging_fixes(result, len(script.shots))
             if not fixes:
                 script.estimated_duration_sec = brief["estimated_seconds"]
-                script.video_review = "ref2va-v1"
+                script.video_review = "ref2va-v2"
                 log.info("Video review passed for %s (%s seconds): %s",
                          script.title, script.estimated_duration_sec, result["reason"][:300])
                 return script
@@ -1579,7 +1579,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     "speaker": "customer",
                     "dialogue": f"I brought in this {item[:40]}. I'm hoping to get {_format_money(asking)} for it today.",
                     "action": "Sets the object carefully onto the black velvet mat and looks hopeful.",
-                    "camera": "Medium shot across glass pawn counter, steady broadcast camera",
+                    "camera": "Medium shot across glass pawn counter, handheld broadcast camera",
                 },
                 {
                     "index": 2,
@@ -1627,7 +1627,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     "speaker": "customer",
                     "dialogue": f"Didn't hit {_format_money(asking)}, but {_format_money(offer)} cash is solid. Time for a good steak dinner downtown.",
                     "action": "Squints in harsh Las Vegas sunlight holding a folded stack of bills.",
-                    "camera": "Outdoor steady medium shot in bright Las Vegas parking lot",
+                    "camera": "Outdoor handheld medium shot in bright Las Vegas parking lot",
                 },
             ],
         }

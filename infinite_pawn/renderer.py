@@ -156,7 +156,7 @@ def build_video_prompt(
 ) -> str:
     """Build a crisp audio-visual talking prompt for a single broadcast reality-TV shot."""
     background = (
-        "Background shoppers move slowly at the distant cases."
+        "Shoppers browse the distant glass cases, softly out of focus."
         if shot.set_name == "counter_wide" else ""
     )
 
@@ -174,16 +174,17 @@ def build_video_prompt(
             elif shot.speaker == "customer":
                 gaze = (
                     "Inside Gold & Silver Pawn Shop counter shot: the customer on the right speaks across the glass "
-                    "counter; ONLY the customer speaks."
+                    "counter while gesturing toward the item; ONLY the customer speaks."
                 )
             else:
                 gaze = (
                     "Inside Gold & Silver Pawn Shop two-shot: the shop staff member on the left behind the glass "
-                    "counter speaks across to the customer on the right; ONLY the person on the left speaks "
-                    "while the customer on the right listens and reacts silently without speaking."
+                    "counter leans in, gestures toward the item on the glass counter, and speaks across to the "
+                    "customer on the right; ONLY the person on the left speaks while the customer on the right "
+                    "listens and reacts silently without speaking."
                 )
         else:
-            gaze = "Facing the listener across the glass counter, eyes off camera."
+            gaze = "Looking across the glass counter toward the person off-frame (NOT staring straight into the camera lens), gesturing naturally toward the item on the glass counter."
     elif shot.set_name == "confessional":
         gaze = "Seated/standing in a tight confessional interview, looking slightly 15 degrees off-camera toward an unseen producer."
     else:
@@ -201,27 +202,13 @@ def build_video_prompt(
         else f"speaks clearly in a {shot.voice_description}"
     )
 
-    motion = (
-        "Steady documentary camera, consistent framing, crisp short exposure. "
-        "Natural blinks and small changes of expression. "
-    )
-    if shot.set_name == "counter_wide":
-        motion += "Natural conversational gestures and shifts in posture. "
-    if has_ref_audio and frames_for_dialogue_ref2va(dialogue_clean) < 90:
-        return (
-            f"{trigger_prefix}{ref_prefix}{shot.camera}. {gaze} {shot.action} "
-            f'{shot.speaker_display} speaks in the voice of <Audio 1> and says only: "{dialogue_clean}" '
-            "One brief, clear utterance, then lips closed in silence. Dry close microphone. "
-            f"Natural synchronized lip movement. {motion}"
-        )
-
     return (
         f"{trigger_prefix}{ref_prefix}"
-        f"Candid 2010s History Channel cable reality TV broadcast footage. {motion}"
+        f"Candid 2010s History Channel cable reality TV broadcast footage, subtle handheld ENG camera motion. "
         f"{shot.camera}. {gaze} {shot.action} "
         f"{shot.speaker_display} {voice_clause}, immediately saying with zero preamble or mumbling: \"{dialogue_clean}\" "
         f"Smooth natural conversational speech pace with no word repetitions, no nervous giggles, and no static. "
-        f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks. "
+        f"Natural lip movement matching every word ONLY on the active speaker, realistic blinks, natural body gestures. "
         "Isolated, close lavalier microphone on the speaker. Dry centered dialogue, clear consonants and "
         "natural changes in volume. Quiet background, no music or other voices. "
         f"{background}"
@@ -242,10 +229,10 @@ def _retake_prompt(shot: ShotSpec, *, two_shot: bool, images: int, voice: bool, 
     line = spoken_dialogue(pronunciation or shot.dialogue).replace('"', "'").strip()
     if concise:
         return (f'{scene}{speaker} says only {sound}: "{line}" '
-                "One clear utterance, then silence. Everyone else listens silently. Steady camera.")
+                "One clear utterance, then silence. Everyone else listens silently. Subtle handheld ENG camera motion.")
     return (f'{scene}{speaker} immediately says {sound}: "{line}" '
             "Single uninterrupted line of natural speech. Dry close microphone. "
-            "Only the speaker moves their lips. Steady camera, relaxed hands, subtle expression.")
+            "Only the speaker moves their lips. Subtle handheld ENG camera motion, natural body gestures.")
 
 
 class EpisodeRenderer:
@@ -520,10 +507,7 @@ class EpisodeRenderer:
 
                 person_ref = expert_ref if (shot.speaker == "expert" and expert_ref.is_file()) else customer_ref
                 person_desc = script.expert_visual_prompt if shot.speaker == "expert" else script.customer_visual_prompt
-                # The same counter still anchors several cuts. Stage a resting pose
-                # here and leave each shot's specific action to the video prompt.
-                counter_details = (
-                    "Hands relaxed at the counter edge, clear of the item. Show the object's true scale. "
+                crowd_clause = (
                     "CRITICAL BACKGROUND REALISM: Keep and include 4 to 6 casual Las Vegas tourists and random shoppers "
                     "in t-shirts and everyday clothes browsing the distant glass display cases and shop floor softly out "
                     "of focus in the background so the pawn shop looks lively and busy like real Pawn Stars (NEVER an empty closed store)."
@@ -565,7 +549,7 @@ class EpisodeRenderer:
                         f"person(s) at the counter with ONLY the exact {shot.speaker} from image 2 ({person_desc}) "
                         f"standing at the glass display counter looking 3/4 across toward the pawn shop staff off-camera, and "
                         f"place the exact item from image 3 ({script.item_name}) sitting naturally on the glass display "
-                        f"counter right in front of them. {counter_details} {tv_look}"
+                        f"counter right in front of them. {crowd_clause} {tv_look}"
                     )
                 elif shot.speaker == "brick":
                     shot_is_two_shot[shot.index] = True
@@ -575,8 +559,8 @@ class EpisodeRenderer:
                         f"polo shirt on the left behind the glass counter IDENTICAL, replace the foreground customer(s) on the "
                         f"right side of the counter with the exact customer from image 2 ({script.customer_visual_prompt}) "
                         f"standing across from him, and replace the small items on the glass counter with the exact "
-                        f"{script.item_name} from image 3 resting naturally on the glass counter directly between them. "
-                        f"{counter_details} {tv_look}"
+                        f"{script.item_name} from image 3 sitting upright on the glass counter directly between them. "
+                        f"Action pose: {shot.action} {crowd_clause} {tv_look}"
                     )
                 elif shot.speaker == "expert" and expert_ref.is_file():
                     shot_is_two_shot[shot.index] = True
@@ -585,8 +569,8 @@ class EpisodeRenderer:
                         f"Edit the real Pawn Stars counter two-shot from image 1: keep the bald man in the black Gold & Silver "
                         f"polo shirt on the left behind the glass counter IDENTICAL, replace the foreground people on the "
                         f"right side of the counter with the exact appraisal expert from image 2 ({script.expert_visual_prompt}) "
-                        f"leaning in to inspect the exact {script.item_name} from image 3 resting naturally on the glass counter "
-                        f"directly between them. {counter_details} {tv_look}"
+                        f"leaning in to inspect the exact {script.item_name} from image 3 sitting upright on the glass counter "
+                        f"directly between them. Action pose: {shot.action} {crowd_clause} {tv_look}"
                     )
                 else:
                     # Chumlee (chumbo) or Old Man (pops) behind the real Gold & Silver counter with customer + item!
@@ -598,9 +582,9 @@ class EpisodeRenderer:
                         f"Edit the real Pawn Stars counter two-shot from image 1: replace the bald man on the left behind the "
                         f"glass counter with {cast_desc} from image 2 standing behind the glass counter, replace the foreground "
                         f"customer(s) on the right with the exact customer from image 3 ({script.customer_visual_prompt}), and "
-                        f"replace the small items on the glass counter with the exact {script.item_name} from image 4 resting "
-                        f"naturally on the glass counter directly between them. "
-                        f"{counter_details} {tv_look}"
+                        f"replace the small items on the glass counter with the exact {script.item_name} from image 4 sitting "
+                        f"upright on the glass counter directly between them. Action pose: {shot.action} "
+                        f"{crowd_clause} {tv_look}"
                     )
 
                 log.info(
