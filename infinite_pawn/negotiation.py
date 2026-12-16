@@ -160,6 +160,35 @@ _SMALL = {word: n for n, word in enumerate(
     "seventeen eighteen nineteen".split()
 )}
 _SMALL.update({word: n * 10 for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)})
+_NAMES = {n: word for word, n in _SMALL.items()}
+
+
+def _cardinal(value: int) -> str:
+    if value in _NAMES:
+        return _NAMES[value]
+    if value < 100:
+        return _NAMES[value // 10 * 10] + " " + _NAMES[value % 10]
+    for scale, unit in ((1_000_000_000, "billion"), (1_000_000, "million"), (1000, "thousand"), (100, "hundred")):
+        if value >= scale:
+            count, rest = divmod(value, scale)
+            return f"{_cardinal(count)} {unit}" + (" " + _cardinal(rest) if rest else "")
+    raise ValueError("Expected a nonnegative whole number")
+
+
+def spoken_dialogue(line: str) -> str:
+    """Give the voice model a reading of the locked line without changing the script."""
+    def price(match: re.Match) -> str:
+        value = int(match[1].replace(",", ""))
+        # Shorter readings leave room for every syllable on time-limited takes.
+        if 1000 < value < 10000 and value % 100 == 0 and value % 1000:
+            return _cardinal(value // 100) + " hundred dollars"
+        return _cardinal(value) + (" dollar" if value == 1 else " dollars")
+
+    line = re.sub(r"(?<!\w)['’]em\b", "them", line, flags=re.I)
+    # The writer uses whole-dollar bids. Leave decimals and abbreviated amounts intact.
+    return re.sub(r"\$(\d+(?:,\d{3})*)\b(?![.,]\d|\s+(?:dollars?|million|billion|thousand)\b)", price, line, flags=re.I)
+
+
 _BID = re.compile(
     rf"\b(?:do(?: is)?|offer(?:ed me| you)?|give you|take|pay|lend|stretch to|settle for|go(?:(?: up)? to)?|"
     rf"meet you at|asking|want|need)\s+"
