@@ -17,12 +17,13 @@ CHECK_VERSION = "small.en-1"
 # Catch dropped scales before normalization can turn a misread bid into a match.
 _UNIT = r"(?:zero|one|two|three|four|five|six|seven|eight|nine|\d)"
 _BROKEN_AMOUNT = re.compile(rf"\b{_UNIT}\s+{_UNIT}\s+(?:hundred|thousand|million|billion)\b", re.I)
+_SPOKEN_ONE = re.compile(r"\ba\s+(hundred|thousand)(?=\s+dollars\b)", re.I)
 _PAST_QUESTION = re.compile(r"\b(what|where|when|why|how)['’]d\b", re.I)
 _MAITRE_D = re.compile(r"\bma[iî]tre d['’]s\b", re.I)
 
 
 def malformed_price(line: str, heard: str) -> bool:
-    return "$" in line and bool(_BROKEN_AMOUNT.search(heard))
+    return "$" in line and bool(_BROKEN_AMOUNT.search(_SPOKEN_ONE.sub(r"one \1", heard)))
 
 
 class SpeechMismatch(ValueError):
@@ -67,6 +68,9 @@ def verify_speech(data: Path, clip: Path, line: str) -> dict:
 def _normalized(normalize, line: str) -> str:
     # Word timestamps can separate the thousands token, e.g. "$1" and ",200".
     line = re.sub(r"(?<=\d)\s+,(?=\d{3}\b)", ",", line)
+    # Whisper otherwise leaves an extra article in "a hundred dollars".
+    # Expand only the spoken unit, keeping every other word and amount.
+    line = _SPOKEN_ONE.sub(r"one \1", line)
     # The normalizer otherwise expands "what'd I" to "what would I".
     line = _PAST_QUESTION.sub(r"\1 did", line)
     text = normalize(line.replace("’", "'")).replace("$", "")

@@ -15,7 +15,8 @@ If the real thing is enormous, sell a credible portable piece of it. Keep any re
 STAGING = ITEM + """
 Describe concrete, filmable visual details (facial expressions, hand gestures, the object resting on the
 black velvet mat on the glass counter). Avoid text on screens or impossible physics.
-Use broadcast reality-TV framing and subtle handheld camera motion."""
+Use broadcast reality-TV framing and subtle handheld camera motion. Describe only the visible action
+and framing in camera and action fields. Omit timestamps, shot lengths and editing instructions."""
 
 FULL = f"""Aim for {TARGET_SECONDS[0]}–{TARGET_SECONDS[1]} seconds including about five seconds for titles.
 Build the scene around complete turns. A quick question can lead to a story that takes eight to ten seconds.
