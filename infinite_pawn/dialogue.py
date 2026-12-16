@@ -3,7 +3,9 @@
 from collections import Counter
 import re
 
-MAX_SPOKEN_WORDS = 24
+# At the renderer's 3.25 words/second, a complete thought can use the
+# existing ten-second Ref2VA window. Prices and dates count as spoken.
+MAX_SPOKEN_WORDS = 31
 NUMBER = re.compile(r"(?<!\w)\$?\d[\d,]*(?:\.\d+)?\b")
 
 

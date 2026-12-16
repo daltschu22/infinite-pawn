@@ -15,6 +15,7 @@ import requests
 
 from .config import Settings
 from .dataset import CaptionCue, extract_srt
+from .dialogue import MAX_SPOKEN_WORDS
 from .training_data import episode_key, is_validation, round_robin
 
 
@@ -394,7 +395,10 @@ def build_structured_writer_sft(
         "brick, corey, chumbo, pops, customer and expert. Let the negotiation determine the length, "
         "from 5 to 16 shots. "
         "Preserve the authentic item, real history trivia, real verbal cadence, dry Vegas humor, and real haggle numbers, "
-        "adapting cast names (Rick->Brick, Corey->Hoss, Chumlee->Chumbo, Old Man->Pops) and tightening each shot's dialogue to 10-20 crisp words. "
+        "adapting cast names (Rick->Brick, Corey->Hoss, Chumlee->Chumbo, Old Man->Pops). "
+        f"Keep complete answers together up to {MAX_SPOKEN_WORDS} spoken words. Keep brief questions short. "
+        "Use counter_question for the shop asking about the item, walk_in for the seller's introduction "
+        "and customer_ask for the seller's original asking price. Preserve how the seller got the item. "
         "Transcripts can switch items, recap a visit, or break for commercials. Pick the first deal that "
         "ends in the TARGET section with a sale, rejection or walkaway. Use EARLIER dialogue only to "
         "recover that item's backstory, original ask and appraisal. Ignore other visits and any deal "
@@ -409,7 +413,7 @@ def build_structured_writer_sft(
         '"bumper_tagline": "...", "history_facts": ["fact 1", "fact 2"], '
         '"customer_name": "...", "customer_occupation": "...", "customer_visual_prompt": "...", "customer_voice": "...", '
         '"expert_name": "", "expert_credential": "", "expert_visual_prompt": "", "expert_voice": "", '
-        '"shots": [{"index": 1, "beat": "walk_in", "speaker": "customer", "dialogue": "...", "action": "...", "camera": "..."}]}'
+        '"shots": [{"index": 1, "beat": "counter_question", "speaker": "brick", "dialogue": "...", "action": "...", "camera": "..."}]}'
     )
 
     remaining = [d for d in neg_deals if d["deal_id"] not in scripts and d["deal_id"] not in skipped]
@@ -468,7 +472,7 @@ def build_structured_writer_sft(
                         "content": (
                             "You are the head writer for INFINITE PAWN (besticandois.com), a sharp, authentic "
                             "Las Vegas pawn-shop reality TV show trained on hundreds of real episodes. "
-                            "Return ONLY valid episode JSON with crisp 10-20 word dialogue per shot."
+                            "Return ONLY valid episode JSON with natural, varied speaking turns."
                         ),
                     },
                     {
@@ -538,19 +542,20 @@ def build_structured_writer_sft(
                 user_prompt = (
                     f'Invent a brand-new, historically interesting or quirky item in the broad category "{cat}" '
                     f'and write a complete INFINITE PAWN episode using archetype "{arch}" where the customer '
-                    f'{outcome_str}. Keep every shot to 10-20 crisp spoken words.'
+                    f'{outcome_str}.'
                 )
                 open_ended_count += 1
             else:
                 user_prompt = (
                     f'Write a complete INFINITE PAWN episode using archetype "{arch}" for viewer walk-in item: '
-                    f'"{item_name}" (exact asking price ${asking:,}). Keep every shot to 10-20 crisp spoken words.'
+                    f'"{item_name}" (exact asking price ${asking:,}).'
                 )
                 walkin_count += 1
             sys_msg = (
                 "You are the head writer for INFINITE PAWN (besticandois.com), an endless Las Vegas "
                 "pawn-shop reality TV show. Invent endlessly fresh, authentic deals grounded in real "
                 "Pawn Stars pacing, historical trivia, dry Vegas wit, and realistic haggling. "
+                "Introduce the object and its story before bargaining. Vary the length of each turn. "
                 "Return ONLY valid episode JSON."
             )
             combined_lines.append(

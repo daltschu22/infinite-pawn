@@ -14,7 +14,7 @@ import requests
 
 from . import comedy, negotiation, video_review
 from .config import Settings, nearest_valid_frames
-from .dialogue import recent_patterns
+from .dialogue import MAX_SPOKEN_WORDS, recent_patterns
 from .models import EpisodeScript, ShotSpec
 from .script_corpus import sample_real_deal_excerpts
 from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
@@ -68,7 +68,7 @@ CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
   * Never write choppy staccato fragments ("Chipped housing. Cash, right there. Deal?" or "It ran. Original bulbs.").
   * Never write cheesy cartoon exclamations or nonsensical non-sequiturs ("Whoa, that thing is blinding! I could drive a car!").
   * Never write awkward oddball dollar amounts like $351 or $970 — real pawn shops always negotiate in clean round numbers ($50, $150, $350, $500, $750, $1,200, $2,500).
-- Vary reply length. A simple answer can be short. Aim for 8–20 spoken words, at most 24 including prices and dates. Do not pad replies with generic agreement.
+- Let a speaker finish a story in one take. Use brief questions and reactions where they fit.
 
 VISUAL CONTINUITY RULE:
 Describe concrete, filmable visual details (facial expressions, hand gestures, the object resting on the black velvet mat on the glass counter). Avoid text on screens or impossible physics.
@@ -76,15 +76,22 @@ Describe concrete, filmable visual details (facial expressions, hand gestures, t
 Return ONLY valid JSON matching the exact schema requested. No markdown fences, no commentary."""
 
 
-# Short episode archetypes (4 to 10 shots, ~30s–85s) — selectable via PAWN_EPISODE_LENGTH=short
+_INTRO = (
+    ("counter_question", "brick", "Ask about the object and where it came from. Sound curious about this particular thing."),
+    ("walk_in", "customer", "Name the item and tell the story of how you got it. Keep connected sentences in one shot."),
+    ("counter_question", "brick", "Follow up on a detail or find out what the customer wants to do with it."),
+    ("customer_ask", "customer", "Answer and say what you want for the item or how much you need to borrow."),
+)
+
+# Short episode archetypes — selectable via PAWN_EPISODE_LENGTH=short
 EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
     {
         "id": "instant_fake_pass",
         "weight": 11,
         "uses_expert": False,
-        "description": "SHORT PUNCHY VIGNETTE (4 shots, ~30s). Customer brings a bold historical claim; Brick or Pops spots a glaring physical tell immediately and passes on the spot.",
+        "description": "SHORT PUNCHY VIGNETTE (~30s). Customer brings a bold historical claim; Brick or Pops spots a glaring physical tell immediately and passes on the spot.",
         "beats": [
-            ("walk_in", "customer", "Customer sets the supposed treasure on the counter and names an ambitious asking price."),
+            *_INTRO,
             ("spot_the_fake", "brick", "Brick examines it closely and immediately points out a concrete, deadpan physical giveaway proving it's a modern reproduction."),
             ("hard_pass", "pops", "Pops bluntly tells them they can't put a fake in the display case and passes with zero offer."),
             ("exit_interview", "customer", "Customer outside in the sunny Vegas parking lot reacts wryly to walking out empty-handed."),
@@ -94,9 +101,9 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "pawn_loan_rush",
         "weight": 11,
         "uses_expert": False,
-        "description": "FAST VEGAS PAWN LOAN (5 shots, ~40s). Customer does NOT want to sell — they want a short-term pawn loan for quick cash tonight, and Brick negotiates collateral terms.",
+        "description": "FAST VEGAS PAWN LOAN (~40s). Customer does NOT want to sell — they want a short-term pawn loan for quick cash tonight, and Brick negotiates collateral terms.",
         "beats": [
-            ("walk_in", "customer", "Customer puts a sentimental valuable on the counter and says they want a pawn loan, not to sell it."),
+            *_INTRO,
             ("brick_history", "brick", "Brick checks condition and authenticity, noting what it's actually worth if they default on the loan."),
             ("haggle_open", "brick", "Brick offers a realistic collateral loan amount lower than what the customer wanted."),
             ("customer_counter", "customer", "Customer pushes back slightly or agrees so they can get their item back next month."),
@@ -107,9 +114,9 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "chumbo_solo_chaos",
         "weight": 13,
         "uses_expert": False,
-        "description": "MEDIUM COMEDY SEGMENT (6 shots, ~48s). Chumbo works the counter solo, gets excited about the piece, and nearly overpays until Pops or Brick steps in.",
+        "description": "MEDIUM COMEDY SEGMENT (~48s). Chumbo works the counter solo, gets excited about the piece, and nearly overpays until Pops or Brick steps in.",
         "beats": [
-            ("walk_in", "customer", "Customer brings the cool/quirky item up to Chumbo at the counter and names a high asking price."),
+            *_INTRO,
             ("chumbo_hype", "chumbo", "Chumbo geeks out over the item, drops a funny half-baked take on its history, and wants to buy it immediately."),
             ("pops_intervenes", "pops", "Pops walks over behind the counter, glares at Chumbo, and bluntly shuts down Chumbo's excitement."),
             ("chumbo_confessional", "chumbo", "Chumbo talking-head confessional deadpan defending his hilariously shaky business logic."),
@@ -121,9 +128,9 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "pops_vintage_spotlight",
         "weight": 9,
         "uses_expert": False,
-        "description": "OLD-SCHOOL DEAL (6 shots, ~50s). Pops actually loves this classic piece from his own era and takes over the negotiation while grumbling at Brick.",
+        "description": "OLD-SCHOOL DEAL (~50s). Pops actually loves this classic piece from his own era and takes over the negotiation while grumbling at Brick.",
         "beats": [
-            ("walk_in", "customer", "Customer brings in a classic mid-century, military, maritime, or old-Vegas artifact and asks a steep price."),
+            *_INTRO,
             ("pops_nostalgia", "pops", "Pops lights up slightly behind the counter, reminiscing deadpan about seeing or using one back in the day."),
             ("pops_confessional", "pops", "Pops talking-head confessional grumbling that nobody makes real craftsmanship anymore, unlike the kids running his shop."),
             ("customer_counter", "customer", "Customer realizes Pops genuinely wants it and tries to hold firm on a strong counter-offer."),
@@ -135,10 +142,10 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "quick_counter_haggle",
         "weight": 18,
         "uses_expert": False,
-        "description": "CLASSIC MULTI-ROUND COUNTER HAGGLE (7-8 shots, ~62s). NO EXPERT. Brick knows the item's history cold and engages in a real tense back-and-forth negotiation.",
+        "description": "CLASSIC MULTI-ROUND COUNTER HAGGLE (~62s). NO EXPERT. Brick knows the item's history cold and engages in a real tense back-and-forth negotiation.",
         "beats": [
-            ("walk_in", "customer", "Customer sets the item on the counter, introduces it, and names their asking price."),
-            ("customer_confessional", "customer", "Customer explains how they ended up with the item and what they're hoping to walk out with."),
+            *_INTRO,
+            ("customer_confessional", "customer", "Customer explains why they are willing to part with it today."),
             ("brick_history", "brick", "Brick inspects the item closely on the counter and drops a cool, genuinely specific historical fact about it himself."),
             ("haggle_open", "brick", "Brick makes his realistic lowball opening offer explaining margin, overhead, or condition."),
             ("customer_counter", "customer", "Customer pushes back across the counter with a lower but still hopeful counter-offer."),
@@ -151,9 +158,9 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "test_drive_demo",
         "weight": 12,
         "uses_expert": False,
-        "description": "EXTENDED LIVE-DEMO SEGMENT (8 shots, ~68s). Functional vintage gadget, instrument, or mechanical curiosity — Brick insists on testing it live before talking numbers.",
+        "description": "EXTENDED LIVE-DEMO SEGMENT (~68s). Functional vintage gadget, instrument, or mechanical curiosity — Brick insists on testing it live before talking numbers.",
         "beats": [
-            ("walk_in", "customer", "Customer sets the vintage mechanical/electronic/musical item on the counter and pitches what it does + asking price."),
+            *_INTRO,
             ("customer_confessional", "customer", "Customer confessional bragging about its rarity and insisting it still works great."),
             ("brick_test_call", "brick", "Brick refuses to talk numbers until they actually test it out right now."),
             ("live_demo", "chumbo", "Chumbo reports what happened when he tried the item, with deadpan enthusiasm."),
@@ -170,8 +177,8 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "uses_expert": True,
         "description": "A short counter deal. Something about the piece is worth a second opinion. The specialist clears it up and the buyer and seller decide where that leaves them.",
         "beats": [
-            ("walk_in", "customer", "Customer introduces the intriguing high-stakes historical object and states their optimistic asking price."),
-            ("customer_confessional", "customer", "Customer shares the family story or estate-sale provenance behind the piece."),
+            *_INTRO,
+            ("customer_confessional", "customer", "Customer shares what they hope the specialist will confirm."),
             ("call_buddy", "brick", "Brick inspects it carefully and says he's calling a buddy who specializes in this exact niche."),
             ("expert_inspect", "expert", "Expert arrives at the counter, examines construction details, and shares fascinating real historical context."),
             ("expert_appraisal", "expert", "Expert delivers their honest verdict on authenticity and announces the real market appraisal value."),
@@ -186,9 +193,9 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
         "id": "three_way_shop_banter",
         "weight": 10,
         "uses_expert": False,
-        "description": "FULL-FAMILY COUNTER SHOWDOWN (8 shots, ~66s). Rick, Chumlee, and the Old Man all weigh in with clashing opinions before Rick makes the final call.",
+        "description": "FULL-FAMILY COUNTER SHOWDOWN (~66s). Rick, Chumlee, and the Old Man all weigh in with clashing opinions before Rick makes the final call.",
         "beats": [
-            ("walk_in", "customer", "Customer brings an eye-catching piece to the counter and names their asking price."),
+            *_INTRO,
             ("chumbo_hype", "chumbo", "Chumbo immediately loves it and makes a goofy case for keeping it in the shop."),
             ("brick_history", "brick", "Brick jumps in with the real historical backstory and what collectors actually look for."),
             ("pops_intervenes", "pops", "Pops chimes in with a dry, grumpy reality check about how much shelf space it takes up."),
@@ -208,10 +215,10 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": True,
         "description": "A full-length counter deal with time to hear how the seller got the item, see what the specialist notices, and follow the negotiation. Let the exchange find its own pace.",
         "beats": [
-            ("walk_in", "customer", "Customer sets the high-stakes historical item on the counter, introduces it, and names their ambitious asking price."),
-            ("customer_confessional", "customer", "Customer shares where they got the piece and what they plan to do with the cash."),
+            *_INTRO,
+            ("customer_confessional", "customer", "Customer shares what they plan to do with the cash."),
             ("brick_history", "brick", "Brick inspects construction details closely, asks a sharp provenance question, and drops real historical context."),
-            ("customer_story", "customer", "Customer answers Brick's question about how it was stored, passed down, or discovered."),
+            ("customer_story", "customer", "Customer answers the question with a detail that helps establish authenticity."),
             ("chumbo_banter", "chumbo", "Chumbo leans over the counter, admires the piece, and drops a deadpan goofy observation."),
             ("call_buddy", "brick", "Brick says he needs a specialist to verify authenticity and real market value before talking numbers."),
             ("brick_confessional", "brick", "Brick confessional explaining the risk on an item like this and why calling his buddy is make-or-break."),
@@ -219,7 +226,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("expert_history", "expert", "Expert explains the fascinating historical significance and points out concrete authenticity clues (or red flags)."),
             ("expert_appraisal", "expert", "Expert delivers an honest retail/auction valuation range and leaves them to hash out a deal."),
             ("customer_react_confessional", "customer", "Customer confessional reacting to the expert's appraisal and recalibrating what they'll accept."),
-            ("haggle_open", "brick", "Brick asks what they want now, then drops his classic lowball opening offer citing margin and overhead."),
+            ("haggle_open", "brick", "Brick makes his opening offer based on what the specialist found."),
             ("customer_counter", "customer", "Customer cites the expert's valuation and pushes back with a firm counter-offer."),
             ("brick_pushback", "brick", "Brick raises his offer modestly, explaining auction fees and how long it could sit in the display case."),
             ("customer_counter_2", "customer", "Customer hesitates, counters lower, and tries to get Brick to meet them partway."),
@@ -234,8 +241,8 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": False,
         "description": "Counter haggle without an expert. Brick knows the history cold. Pops and Chumbo chime in as the negotiation develops.",
         "beats": [
-            ("walk_in", "customer", "Customer sets the vintage piece on the glass counter, explains what it is, and names their asking price."),
-            ("customer_confessional", "customer", "Customer confessional sharing the backstory and what number they really hope to walk out with."),
+            *_INTRO,
+            ("customer_confessional", "customer", "Customer privately explains how much room they have to negotiate."),
             ("brick_history", "brick", "Brick inspects the item closely and drops specific, genuinely interesting historical facts himself."),
             ("customer_story", "customer", "Customer fills in extra details about condition, original parts, or provenance."),
             ("pops_intervenes", "pops", "Pops strolls up behind the counter, looks it over, and gives a dry, blunt reality check."),
@@ -258,10 +265,10 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": False,
         "description": "A test of a vintage gadget, instrument or mechanical curiosity changes what the shop will pay. Let the staff describe what they noticed.",
         "beats": [
-            ("walk_in", "customer", "Customer puts the functional vintage machine/instrument/gadget on the counter and names their asking price."),
+            *_INTRO,
             ("customer_confessional", "customer", "Customer confessional bragging about how rare it is and swearing it still works great."),
             ("brick_history", "brick", "Brick inspects the build quality and explains the cool engineering history behind it."),
-            ("customer_story", "customer", "Customer explains how they acquired it and what still works."),
+            ("customer_story", "customer", "Customer explains what still works and the last time they used it."),
             ("brick_test_call", "brick", "Brick refuses to talk numbers until they actually fire it up and test it live right now."),
             ("chumbo_confessional", "chumbo", "Chumbo confessional thrilled to test it out and hoping he doesn't accidentally break it."),
             ("live_demo", "chumbo", "Chumbo reports a specific result from trying the item."),
@@ -283,7 +290,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": False,
         "description": "Chumbo works the counter solo and gets carried away. Pops intervenes and Brick takes over the haggle.",
         "beats": [
-            ("walk_in", "customer", "Customer brings an eye-catching item up to Chumbo solo at the counter with a steep asking price."),
+            *_INTRO,
             ("customer_confessional", "customer", "Customer confessional hoping dealing with Chumbo means getting top dollar."),
             ("chumbo_hype", "chumbo", "Chumbo geeks out over the piece and drops a funny, half-baked historical take."),
             ("customer_story", "customer", "Customer plays along and talks up how rare and collectible it is."),
@@ -307,7 +314,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": False,
         "description": "Pops genuinely loves a classic piece from his era. Chumbo hypes it, Brick defends the budget, and everyone clashes during the haggle.",
         "beats": [
-            ("walk_in", "customer", "Customer brings a classic vintage artifact to the counter and states a steep asking price."),
+            *_INTRO,
             ("customer_confessional", "customer", "Customer confessional sharing its history and hoping the shop recognizes its rarity."),
             ("pops_nostalgia", "pops", "Pops lights up slightly behind the counter, reminiscing deadpan about seeing one back in his day."),
             ("chumbo_hype", "chumbo", "Chumbo loves how cool it looks and pitches putting it right in the front showcase."),
@@ -331,7 +338,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
         "uses_expert": False,
         "description": "The customer wants a short-term pawn loan on a prized piece and negotiates hard on loan terms.",
         "beats": [
-            ("walk_in", "customer", "Customer sets a prized heirloom on the counter and says they want a short-term pawn loan, not to sell."),
+            *_INTRO,
             ("customer_confessional", "customer", "Customer explains why they need quick Vegas cash tonight and swear they're coming back for it."),
             ("brick_history", "brick", "Brick examines authenticity and craftsmanship, noting what it's worth if they default."),
             ("customer_story", "customer", "Customer shares the sentimental story and why it means too much to ever sell outright."),
@@ -606,6 +613,12 @@ class EpisodeWriter:
         # Vary the outline itself. Extra bargaining turns form a pair, and a
         # coworker's reaction is optional unless the premise depends on it.
         raw_beats = list(archetype["beats"])
+        if random.random() < 0.2:
+            raw_beats[:2] = [
+                ("walk_in", "customer", "Introduce the object by name, leaving the price for later."),
+                ("counter_question", "brick", "Ask how the customer got it."),
+                ("customer_story", "customer", "Tell the story in one natural turn."),
+            ]
         if len(raw_beats) >= 8:
             omit = set()
             if random.random() < 0.5:
@@ -618,7 +631,7 @@ class EpisodeWriter:
 
         shots_schema = []
         for idx, (beat, default_speaker, guidance) in enumerate(raw_beats, start=1):
-            if comedic:
+            if comedic and beat not in {"walk_in", "counter_question", "customer_story", "customer_ask"}:
                 # Keep the cuts and roles without feeding the writer stock appraisal and margin lines.
                 guidance = "Advance this predicament. Respond to the last speaker with a new detail."
             shots_schema.append(
@@ -626,7 +639,7 @@ class EpisodeWriter:
                     "index": idx,
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
-                    "dialogue": f"Short draft line: {_outline(guidance)}",
+                    "dialogue": _outline(guidance),
                     "action": "Concrete physical gesture/expression while speaking.",
                     "camera": "Broadcast reality-TV shot framing.",
                 }
@@ -689,7 +702,11 @@ Use whoever would naturally handle this deal. Any of the staff can take the lead
 Let the seller's object and the shop's offer carry the conversation. The speaker assignments and cuts below
 are suggestions. Keep the walk-in, the decision and any requested specialist visit. Skip banter, extra
 counteroffers or a confessional when they add nothing.
-The customer speaks first and last. {pacing}
+{negotiation.OPENING}
+Follow the suggested opening speaker. Use counter_question for shop questions and walk_in for the
+customer's introduction. Include exactly one customer_ask turn after the story and before any specialist
+or negotiation. Let the first exchange lead into the rest of the deal. Avoid telling the origin twice.
+{pacing}
 When an earlier shop bid or seller counter improves the story,
 include "new_price" in that shot as a whole dollar amount. Let earlier shop bids rise toward the final_offer,
 seller counters fall toward it. The shop makes the last offer. Make the seller's decision unmistakable.
@@ -725,7 +742,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
 {expert_fields}  "shots": {json.dumps(shots_schema, indent=2)}
 }}
 
-Keep lines under 24 spoken words. Use a short answer when that's all the situation needs."""
+{video_review.EDIT}"""
 
     def _hydrate_episode(
         self,
@@ -768,6 +785,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         # (never screenplay beat labels like "BACKSTORY" or "HAGGLING", and never on every single cut).
         beat_table: dict[str, dict[str, Any]] = {
             "walk_in": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
+            "counter_question": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
+            "customer_ask": {"set_name": "counter_wide", "cast_refs": ["customer"], "include_item": True, "sting_before": ""},
             "customer_confessional": {"set_name": "confessional", "cast_refs": ["customer"], "include_item": False, "sting_before": "blues_short"},
             "brick_history": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
             "call_buddy": {"set_name": "counter_wide", "cast_refs": ["brick"], "include_item": True, "sting_before": ""},
@@ -825,7 +844,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             speaker = role.casefold()
             # A beat describes the camera setup. Never give the buyer's words
             # and voice to the seller because the writer chose the wrong setup.
-            if beat in {"walk_in", "exit_interview"} and speaker != "customer":
+            if beat == "counter_question" and speaker not in cast:
+                raise ValueError("A shop employee asks the counter question")
+            if beat in {"walk_in", "customer_ask", "exit_interview"} and speaker != "customer":
                 raise ValueError(f"The customer should speak in the {beat} shot")
             if beat.startswith("customer_") and speaker in cast:
                 if "confessional" in beat:
@@ -918,15 +939,15 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
 
             keyframe_prompt = f"{scene_clause} {camera}. {style}"
 
-            # Sparse real-TV chyrons: Shot 1 item+ask, first appearance of each person (name+title only),
-            # expert appraisal value, and final exit outcome. All other cuts stay clean full-frame video.
+            # Introduce the actual speaker. Reveal the price only when the seller asks for it.
             chyron_title = ""
             chyron_subtitle = ""
             chyron_badge = ""
-            if idx == 1 or beat == "walk_in":
+            if beat == "customer_ask" or (speaker == "customer" and "customer" not in introduced_speakers):
                 chyron_title = item_name.upper()
                 chyron_subtitle = f"{customer_name.upper()} • {customer_occ.upper()}"
-                chyron_badge = f"ASKING: {_format_money(asking)}"
+                if beat == "customer_ask":
+                    chyron_badge = f"ASKING: {_format_money(asking)}"
                 introduced_speakers.add("customer")
             elif beat == "exit_interview":
                 outcome = "LOAN FOR" if deal_type == "loan" else "SOLD FOR"
@@ -1080,7 +1101,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             raise ValueError(f"Invalid script JSON (finish={finish}, output_tokens={tokens}, answer_chars={len(content)})") from exc
 
     def _write_dialogue(self, raw: dict, headers: dict, history: str, comedic: bool,
-                        plan: list[negotiation.Line], repairs: dict[int, str] | None = None) -> None:
+                        plan: list[negotiation.Line], *, full: bool, repairs: dict[int, str] | None = None) -> None:
         """Lock the proposed transaction and edit only words. Retry individual lines in context."""
         brief = {k: raw.get(k) for k in ("item_name", "customer_name", "expert_name", "deal_type",
                                            "asking_price", "appraised_value", "final_offer", "deal_closed")}
@@ -1095,7 +1116,9 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             "Respect the deal outcome. Use everyday language and let the item drive the bargaining."
         )
         instructions += "\nUse the on-screen names when addressing staff. Keep internal role keys out of dialogue."
-        instructions += "\n" + (video_review.EDIT if self.ref2va else "Keep most lines to 8–14 words.")
+        instructions += "\n" + negotiation.OPENING + "\n" + video_review.EDIT
+        if self.ref2va and full:
+            instructions += "\n" + video_review.FULL
         instructions += "\n" + negotiation.RULES
         pending = repairs or {line.index: "edit dialogue" for line in plan}
         if repairs:
@@ -1141,7 +1164,8 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             log.info("Dialogue revisions for %s: %s", raw.get("title"), errors)
             pending = errors
             instructions = ("Write just the missing lines identified by edit_only. Return a JSON object mapping "
-                            "those shot numbers to single sentences under 12 words. No labels. Respect the outcome. "
+                            f"those shot numbers to natural turns of up to {MAX_SPOKEN_WORDS} spoken words. "
+                            "Keep the explanation intact. No labels. Respect the outcome. "
                             "If amount is null, use NO prices, brackets or placeholders. Never accept before "
                             "the last offer. Only if amount is positive use [PRICE] once in that sentence.")
         # A busy transcript can steer edits back to the same wrong bid.
@@ -1149,11 +1173,11 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         for index in pending:
             slot = plan[index - 1]
             if slot.amount:
-                hint = ("Write three complete sentences under ten words each. Each MUST contain [PRICE] "
+                hint = (f"Write three complete replies within {MAX_SPOKEN_WORDS} spoken words each. Each MUST contain [PRICE] "
                         "in place of the dollar value. Make it sound right when we replace [PRICE] "
                         "with the dollar value. No other numbers.")
             else:
-                hint = ("Give three different complete responses under ten words each. "
+                hint = (f"Give three different complete responses up to {MAX_SPOKEN_WORDS} spoken words each. "
                         "No money, numbers, tags or brackets.")
             if slot.speaker == "expert":
                 role = "You appraise retail value. You cannot make an offer, sell or negotiate."
@@ -1484,7 +1508,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                 for i, shot in enumerate(raw["shots"], start=1):
                     shot["index"] = i
                 plan = negotiation.plan(raw, self.bible["cast"])
-                self._write_dialogue(raw, headers, history, comedic, plan)
+                self._write_dialogue(raw, headers, history, comedic, plan, full=full)
                 script = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price,
                                                comedy_angle=comedy_angle)
                 if len(script.shots) != len(raw["shots"]):
@@ -1497,7 +1521,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     if not exc.repairs:
                         raise
                     log.info("Revising %s after dialogue review: %s", script.title, exc.repairs)
-                    self._write_dialogue(raw, headers, history, comedic, plan, repairs=exc.repairs)
+                    self._write_dialogue(raw, headers, history, comedic, plan, full=full, repairs=exc.repairs)
                     revised = self._hydrate_episode(raw, submitted_by=submitted_by, requested_price=requested_price,
                                                     episode_id=script.episode_id, comedy_angle=comedy_angle)
                     if len(revised.shots) != len(script.shots):
@@ -1506,7 +1530,7 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
                     self._review_episode(script, headers, plan)
                 if self.ref2va:
                     script = self._review_video(script, raw, headers, full)
-                script.script_review = "dialogue+comedy-v2" if script.comedy_angle else "dialogue-v1"
+                script.script_review = "story+comedy-v3" if script.comedy_angle else "story-v3"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:
                     script.writer_model = self.openai_usage[-1]["model"]
@@ -1575,51 +1599,51 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
             "shots": [
                 {
                     "index": 1,
-                    "beat": "walk_in",
-                    "speaker": "customer",
-                    "dialogue": f"I brought in this {item[:40]}. I'm hoping to get {_format_money(asking)} for it today.",
-                    "action": "Sets the object carefully onto the black velvet mat and looks hopeful.",
+                    "beat": "counter_question",
+                    "speaker": "brick",
+                    "dialogue": "What have you got there? Where'd you find it?",
+                    "action": "Brick leans in for a closer look.",
                     "camera": "Medium shot across glass pawn counter, handheld broadcast camera",
                 },
                 {
                     "index": 2,
-                    "beat": "customer_confessional",
+                    "beat": "walk_in",
                     "speaker": "customer",
-                    "dialogue": "It sat in my grandfather's cedar chest for forty years, so I figured Vegas was the right place.",
-                    "action": "Nods earnestly while speaking slightly off-camera.",
-                    "camera": "Medium close-up talking-head confessional shot",
+                    "dialogue": f"It's a {item}. I found it in my grandfather's garage when we were getting his house ready to sell.",
+                    "action": "The seller points to the item on the mat.",
+                    "camera": "Medium shot of the customer across the glass counter",
                 },
                 {
                     "index": 3,
-                    "beat": "brick_history",
+                    "beat": "counter_question",
                     "speaker": "brick",
-                    "dialogue": "You don't see original patina like this often. Collectors love the serial stamp right on the base.",
+                    "dialogue": "You'd be surprised what turns up in garages. How much are you looking to get?",
                     "action": "Brick turns the item over thoughtfully under the fluorescent lights.",
                     "camera": "Medium reverse shot behind the glass pawn counter",
                 },
                 {
                     "index": 4,
-                    "beat": "haggle_open",
-                    "speaker": "brick",
-                    "dialogue": f"It's a niche piece and it'll sit in my case for months. I can start at {_format_money(int(offer * 0.7))}.",
-                    "action": "Brick leans on the counter with a wry smile.",
-                    "camera": "Medium shot behind the glass pawn counter",
+                    "beat": "customer_ask",
+                    "speaker": "customer",
+                    "dialogue": f"I'd like to get {_format_money(asking)} for it.",
+                    "action": "The customer looks up at Brick.",
+                    "camera": "Over the counter toward the customer",
                 },
                 {
                     "index": 5,
-                    "beat": "customer_counter",
-                    "speaker": "customer",
-                    "dialogue": f"That's way too low for something this rare. Meet me closer to {_format_money(int(asking * 0.75))}.",
-                    "action": "Crosses arms and shakes head politely across the counter.",
-                    "camera": "Medium shot across the counter toward customer",
+                    "beat": "haggle_close",
+                    "speaker": "brick",
+                    "dialogue": f"I've got one guy who collects these, and he's pretty picky about condition. I can do {_format_money(offer)}.",
+                    "action": "Brick rests an elbow on the counter.",
+                    "camera": "Medium shot behind the glass pawn counter",
                 },
                 {
                     "index": 6,
-                    "beat": "haggle_close",
-                    "speaker": "brick",
-                    "dialogue": f"Best I can do is {_format_money(offer)} cash right now, take it or leave it. We got a deal?",
-                    "action": "Brick extends a hand across the counter while Chumbo watches from the side.",
-                    "camera": "Medium counter shot showing Brick behind the glass counter",
+                    "beat": "customer_final",
+                    "speaker": "customer",
+                    "dialogue": "Well, it's more than I'd get at a yard sale. You've got a deal.",
+                    "action": "The customer smiles and nods.",
+                    "camera": "Medium shot across the counter toward the customer",
                 },
                 {
                     "index": 7,
@@ -1634,6 +1658,6 @@ Keep lines under 24 spoken words. Use a short answer when that's all the situati
         if comedy_angle:
             # Keep the offline script's price-bearing negotiation intact.
             setup, payoff = _FALLBACK_ASIDES[comedy_angle]
-            raw["shots"][1]["dialogue"] = setup
+            raw["shots"][1]["dialogue"] = f"It's a {item}. {setup}"
             raw["shots"][-1]["dialogue"] = payoff
         return self._hydrate_episode(raw, submitted_by=submitted_by, comedy_angle=comedy_angle)

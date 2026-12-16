@@ -19,10 +19,10 @@ def repeated(text: str, recent: list[str]) -> bool:
 
 
 DRAFT = """Write an absurd, deadpan episode of Infinite Pawn, a Las Vegas pawn shop show.
-Write for the ear. Every spoken line has one purpose. Keep it clean. Let punchlines land in a few words.
+Write for the ear. Let the seller finish the story before anyone reacts. Keep it clean. Let punchlines land in a few words.
 Play the craziest part completely straight. Let a reasonable objection draw out a much crazier answer.
 Make the people at the counter deal with it right now. Show it through dialogue.
-Make the transaction possible and clear. Use the seller's ask in the opening and the actual decision at the end.
+Make the transaction possible and clear. Establish the object and how the seller got it before the asking price.
 Give the shop a reason to pay less than resale value. Tie the price to the predicament.
 Use the exact speaker keys. Customer and expert are always named customer and expert in the speaker field.
 Return only the requested JSON. Use terse camera and action descriptions."""
@@ -31,7 +31,7 @@ Return only the requested JSON. Use terse camera and action descriptions."""
 PITCH = """Pitch three wildly absurd, deadpan pawn shop scenes. Give each its own comic logic.
 Imagine the customer has spent years living with a situation everyone else would find completely insane.
 What very ordinary problem led them there? How does trying to sell the thing make it worse for someone here?
-Start with a physical object that looks ridiculous on a glass counter. Make the first answer a laugh.
+Start with a physical object that looks ridiculous on a glass counter. Ground the first laugh in how the seller got it.
 Then go one step further. When the shop tries the obvious solution, let us find out why that makes it worse.
 Write that second surprise as a line someone actually says. Find a detail that changes how we hear an earlier line.
 Aim for the kind of exchange someone would have to rewind and play for a friend.
@@ -43,7 +43,7 @@ Keep it family friendly, physically possible and easy to film. No puns, supernat
 Vary the predicament, the relationship and who gets the upper hand. The inspiration is optional.
 If given a viewer item keep it exactly. Otherwise use three wildly different things.
 Return JSON only. Keep each pitch under 100 words.
-{"pitches":[{"item_name":"thing on the counter, under 60 characters","hook":"seller opening line",
+{"pitches":[{"item_name":"thing on the counter, under 60 characters","hook":"seller explains what it is and how they got it",
 "question":"shop's question","answer":"seller's unexpected answer","escalation":"a later, even funnier spoken line",
 "consequence":"what specifically changes in the negotiation and why"}]}"""
 
@@ -113,7 +113,8 @@ def direction(pitch: dict[str, str]) -> str:
 This is a comedy deal. The object and the people who want it drive the scene.
 Use this story pitch as the spine. Adapt the details to the actual numbers, cast and outcome:
 """ + json.dumps(pitch, ensure_ascii=False) + """
-Get the hook into the opening conversation. Let a practical question expose a second, stranger fact.
+Let the seller tell the origin story in response to the shop. Give the hook enough context to make sense.
+Let a practical question expose a second, stranger fact.
 Keep the second laugh in actual dialogue. Give someone a painfully sensible reason to double down.
 Let the negotiation create a fresh absurdity right here at the counter. Don't just prove the original joke twice.
 If the conversation settles into a routine appraisal after the first reveal, push it further.
@@ -123,7 +124,7 @@ specific to THIS predicament to bargain or walk away. Somebody's answer should c
 Make the exchange funny out loud, even without the picture. Keep the best short lines. Trust the viewer.
 Cut stock talk about margin, shelf time, overhead or finding a buyer. No obligatory zinger or explanation of the joke.
 Vary where the biggest laugh lands. Keep the story and its consequences intact through edits.
-Give the seller a positive asking price and say it in the opening conversation. Use ordinary realistic pawn shop
+Give the seller a positive asking price after the origin story. Use ordinary realistic pawn shop
 prices for the object. Differentiate a resale estimate from cash offered. Resolve who owns the item and who gets paid.
 Keep the spoken terms physically possible. No speaker labels or directions in dialogue. Keep it suitable for broadcast."""
 
