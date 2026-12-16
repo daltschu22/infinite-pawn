@@ -627,7 +627,7 @@ class EpisodeWriter:
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
                     "dialogue": f"Short draft line: {_outline(guidance)}",
-                    "action": "A look, pause or occasional slow gesture, under 6 words",
+                    "action": "A natural reaction to the conversation, under 6 words",
                     "camera": "Brief stable shot framing",
                 }
             )

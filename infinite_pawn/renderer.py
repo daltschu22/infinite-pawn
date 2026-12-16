@@ -206,19 +206,7 @@ def build_video_prompt(
         "Natural blinks and small changes of expression. "
     )
     if shot.set_name == "counter_wide":
-        # Don't turn a glance into a reach, or tell an actor to keep still while pointing.
-        gesture = re.search(
-            r"\b(?:gestur|point|indicat|reach|tap|touch|wav|trac)\w*\b"
-            r"|\b(?:rais|lift|open|show|turn)\w*\b.*\b(?:hands?|palms?|fingers?|thumbs?|arms?)\b",
-            shot.action, re.IGNORECASE,
-        )
-        if gesture:
-            motion += "One slow, small gesture close to the counter. Hands settle between movements. "
-        else:
-            motion += (
-                "The people hold their starting poses, hands resting on the glass throughout the conversation. "
-                "All the expression is in their faces and eyes. "
-            )
+        motion += "Natural conversational gestures and shifts in posture. "
     if has_ref_audio and frames_for_dialogue_ref2va(dialogue_clean) < 90:
         return (
             f"{trigger_prefix}{ref_prefix}{shot.camera}. {gaze} {shot.action} "

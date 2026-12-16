@@ -15,13 +15,11 @@ If the real thing is enormous, sell a credible portable piece of it. Keep any re
 STAGING = ITEM + """
 The renderer makes each line as one continuous shot of one visible person talking. Keep their mouth visible.
 At the counter the item stays in place. Each speaker starts from the same reference image on each return.
-Let the eyes and face carry most reactions. Occasionally use one small, slow gesture while talking.
-Keep hands relaxed between gestures. Avoid quick reaches, waving or crossing the face.
+Allow natural body language and gestures. Avoid quick reaches and hands crossing the face.
 Use stable speaker framing. No cutaways, macro inserts, camera choreography or object transformations.
 No playing an instrument while speaking, handoffs or step-by-step demonstrations. Let the speakers describe
 an observed test result. Indoor confessionals have no props. In the parking lot the customer already holds
-folded cash after closing a deal or the returned item after declining. Keep their hands still.
-Let a look carry that line. A close-up may leave the prop out of frame."""
+folded cash after closing a deal or the returned item after declining. A close-up may leave the prop out of frame."""
 
 FULL = f"""Aim for {TARGET_SECONDS[0]}–{TARGET_SECONDS[1]} seconds including about five seconds for titles.
 Typically 19–21 shots, up to {MAX_FULL_SHOTS}. The outline below gives beat types. Reuse a beat for a new exchange.
