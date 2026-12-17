@@ -74,6 +74,9 @@ def _normalized(normalize, line: str) -> str:
     # The normalizer otherwise expands "what'd I" to "what would I".
     line = _PAST_QUESTION.sub(r"\1 did", line)
     text = normalize(line.replace("’", "'")).replace("$", "")
+    # The unstressed "are" in this greeting can disappear in casual speech.
+    # Keep the rest of the greeting and any following question intact.
+    text = re.sub(r"\bhow are you doing\b", "how you doing", text)
     text = re.sub(r"\b(?:maitre|may truh) (?:ds|dees)\b", "maitre ds", text)
     # Whisper can transcribe the same contraction as "em" or "them".
     return re.sub(r"\bem\b", "them", text)
