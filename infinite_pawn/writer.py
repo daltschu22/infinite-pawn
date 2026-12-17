@@ -16,7 +16,7 @@ from . import comedy, negotiation, video_review
 from .config import Settings, nearest_valid_frames
 from .dialogue import MAX_SPOKEN_WORDS, recent_patterns
 from .models import EpisodeScript, ShotSpec
-from .script_corpus import sample_real_deal_excerpts
+from .script_corpus import sample_show_references
 from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
 
 
@@ -594,8 +594,9 @@ class EpisodeWriter:
         elif pitched_item:
             premise_instruction = f"\nThe walk-in has already brought this item: {pitched_item!r}. Use that exact item_name.\n"
         else:
+            category = random.choice(ITEM_CATEGORIES)
             premise_instruction = (
-                f"\nCategory inspiration: **{random.choice(ITEM_CATEGORIES)}**.\n"
+                f"\nCategory inspiration: **{category}**.\n"
                 "Invent a brand-new, visually striking, genuinely intriguing or uniquely quirky historical/vintage item. "
                 "Do NOT overuse 'cursed' or 'haunted' clichés, and do NOT repeat anything from the recent items list.\n"
             )
@@ -681,8 +682,9 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
         )
 
         corpus_dir = self.settings.data_dir / "script_corpus"
-        real_excerpts = [] if self.settings.writer_lora or self.openai else sample_real_deal_excerpts(
-            corpus_dir, count=2, max_chars=750
+        real_excerpts = [] if self.settings.writer_lora or self.openai else sample_show_references(
+            corpus_dir, item=requested_item or pitched_item or category, expert=archetype["uses_expert"],
+            sold=deal_closes, comedic=comedic,
         )
         style_reference_block = ""
         if real_excerpts:
@@ -1425,7 +1427,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                         history += comedy.direction(premise)
                     user_prompt += "\n" + history
                     if comedic and not self.openai:
-                        user_prompt += "\nMake it funny."
+                        user_prompt += "\nMake it funny. Feel free to get absurd with the premise and play the deal straight."
                 revision = "" if new_pitch or not last_exc else f"\nRevision needed: {last_exc}"
                 req_payload = {
                     "model": self.settings.llm_model,

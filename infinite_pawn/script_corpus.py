@@ -280,6 +280,40 @@ def sample_real_deal_excerpts(
     return out
 
 
+def sample_show_references(
+    corpus_dir: Path, *, item: str, expert: bool, sold: bool, comedic: bool,
+) -> list[str]:
+    """Choose whole visits from separate episodes. Never trim a closing exchange."""
+    path = corpus_dir / "references.json"
+    if not path.exists():
+        return sample_real_deal_excerpts(corpus_dir, count=2, max_chars=750)
+    pool = json.loads(path.read_text(encoding="utf-8"))
+    words = set(re.findall(r"[a-z]{4,}", item.lower()))
+
+    def score(row):
+        overlap = words.intersection(re.findall(r"[a-z]{4,}", row["item"].lower()))
+        return (random.random() + 0.5 * bool(overlap) + 0.3 * (row["expert"] == expert)
+                + 0.15 * (row["sold"] == sold) + 0.4 * (comedic and row["banter"]))
+
+    budget = 28000
+    selected = []
+    episodes = set()
+    for row in sorted(pool, key=score, reverse=True):
+        if row["episode"] in episodes or is_validation(row["episode"]):
+            continue
+        if row["item"].casefold() == item.casefold():
+            continue
+        text = row["transcript"]
+        if len(text) > budget - 2600 * max(0, 5 - len(selected)):
+            continue
+        selected.append(text)
+        budget -= len(text)
+        episodes.add(row["episode"])
+        if len(selected) == 8:
+            break
+    return selected
+
+
 def _validate_script(script: dict[str, Any]) -> None:
     if not isinstance(script.get("item_name"), str) or not script["item_name"].strip():
         raise ValueError("Missing item")

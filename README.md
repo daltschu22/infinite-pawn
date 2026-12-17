@@ -111,7 +111,7 @@ Customer and appraiser voice references ship with the producer. It rotates one-o
 
 The producer shuffles the background tracks and saves both choices for each episode. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
-The writer cycles through two comedy deals followed by one ordinary deal. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The local writer uses the ordinary episode outline for both kinds of deal. Its only extra direction for comedy is “Make it funny.” The base model gets examples from the local transcript library when available. The trained adapter uses its own learned examples.
+The writer cycles through two comedy deals followed by one ordinary deal. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The local writer uses the ordinary episode outline for both kinds of deal. On comedy deals the writer can give an absurd premise a straight delivery. When a reviewed Qwen4 archive is available it samples up to eight full visits from separate episodes, favoring similar deals and conversational humor. The original excerpt library remains the fallback.
 
 The local writer keeps the original staging and checks prices, spoken length and the deal outcome. It can correct individual lines without rewriting the whole scene. The optional OpenAI comedy writer pitches three premises, selects one and reviews the dialogue for humor as well as continuity. Those scripts carry `story+comedy-v5`. Local comedy uses `comedy_angle=freeform` and the usual `story-v4` dialogue review.
 
@@ -175,6 +175,32 @@ infinite-pawn preview-openai --comedy > data/comedy-preview.json
 The OpenAI preview defaults to high effort. Use `--effort low` or `--effort medium` to compare. Each response records the requested effort and the reasoning token count when available. Reasoning tokens are included in the output total.
 
 Leave off `--comedy` for an ordinary deal. Use `--item "A rusted bicycle with no wheels"` to try a specific premise. The writer sends the show brief, selected item, relevant cast details, recurring dialogue patterns and draft material to OpenAI. For submissions it includes the item, asking price and story notes. It omits submitter credits and source transcripts. API calls are billable, including retries. The preview JSON includes the reviewed script and token usage for each response.
+
+#### Qwen4 dialogue training
+
+The Qwen4 workflow uses local, timecoded episode transcripts. It keeps whole episodes on one side of the train/validation split. A local Qwen4 pass locates the deal, prices, decision and possible banter. The builder takes the actual words from the captions, checks the cited lines and skips uncertain transactions. A banter tag affects example selection only. Training uses the same dialogue task for both kinds of visit.
+
+The input directory contains `timed/sYYYYeNN.json` files with a source digest in `sha`, a `source` label and `rows` of `[start_seconds, end_seconds, text]`. It also needs the catalog's `duplicates.json` with an array of excluded episode keys in `excluded` and `catalog-status.json` with the deduplicated episode count in `episodes`. Keep transcripts, indexes, models and scripts private.
+
+```bash
+# On the producer with the local Qwen4 endpoint active
+python -m infinite_pawn.writer_archive "$TIMED_CATALOG" data/writer-run
+python -m infinite_pawn.writer_archive "$TIMED_CATALOG" data/writer-run --build
+```
+
+Rerunning the first command reuses unchanged indexes. Inspect `corpus/summary.json` and a sample of visits. Transfer the two `writer_*.jsonl` files to an isolated training directory on the GPU host. Use the same Qwen4-35B-A3B-FP8 snapshot as inference. The trainer uses BF16 expert matrices, an FP8 N-gram embedding and rank-16 LoRA on the last 16 layers. It targets a 128 GB machine with CUDA, PyTorch grouped matrix multiplication, Transformers 5.27.1 and PEFT 0.22.0. Stop inference on that GPU before timing the full model.
+
+```bash
+python scripts/train-qwen4.py "$BASE_SNAPSHOT" --corpus "$CORPUS" --verify-only
+python scripts/train-qwen4.py "$BASE_SNAPSHOT" --corpus "$CORPUS" --output "$RUN"
+python scripts/merge-qwen4.py "$BASE_SNAPSHOT" "$RUN" "$CANDIDATE"
+```
+
+Choose new directories for the run and candidate. The trainer evaluates the base and each pass on held-out dialogue. The merger writes a separate model using the checkpoint with the lowest validation loss. Check `progress.json` for the comparison with the base. The score measures dialogue prediction. Review completed episodes for pacing, humor, bargaining and shot variety before switching production.
+
+To try a candidate privately, serve the merged directory as a separate local endpoint and point an isolated producer at it. Keep `PAWN_WRITER_LORA` empty for a merged Qwen4 model. Put `corpus/references.json` under that producer's `script_corpus/` to supply complete visits as references. Use the same references with the base for comparison. The training commands leave the active model and air schedule unchanged.
+
+#### Qwen3 writer adapter
 
 For local writing you can also select a Qwen3-14B adapter with `PAWN_WRITER_LORA`. Leaving the adapter empty uses the configured OpenAI-compatible endpoint. Training a new run leaves the selection unchanged.
 
