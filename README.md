@@ -43,12 +43,6 @@ cp .env.example .env
 # Configure the producer's writer credentials and Spark settings in .env
 ```
 
-For Ref2VA, install the offline speech checker on the producer once. Set `PAWN_DATA_DIR` in the shell if you use a custom data directory. This example uses Python 3.12. The installer downloads the English Whisper small model into `data/speech-check` and creates an isolated environment. The public player does not need it.
-
-```bash
-PYTHON=python3.12 scripts/setup-speech-check.sh
-```
-
 ### 2. Provision all DGX Spark models & engines
 
 The GPU installer requires an existing Imagination Studio checkout on the target GPU machine. It runs `oneshot-setup-spark.sh`, `scripts/setup-voice.sh`, and `spark/comfy.sh` from that checkout. Export `PAWN_SPARK_STUDIO_APP` with its absolute path before running `scripts/setup-spark.sh`. If Studio uses a shell environment file, export its location as `PAWN_SPARK_STUDIO_ENV`. Set `PAWN_SPARK_STUDIO_PYTHON` in the producer configuration to the Python executable that has the GPU dependencies. With SSH, these paths refer to files on the GPU machine.
@@ -111,7 +105,7 @@ Customer and appraiser voice references ship with the producer. It rotates one-o
 
 The producer shuffles the background tracks and saves both choices for each episode. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
 
-The writer cycles through two comedy deals followed by one ordinary deal. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The local writer uses the ordinary episode outline for both kinds of deal. On comedy deals the writer can give an absurd premise a straight delivery. When a reviewed Qwen4 archive is available it samples up to eight full visits from separate episodes, favoring similar deals and conversational humor. The original excerpt library remains the fallback.
+The writer cycles through two comedy deals followed by one ordinary deal. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The local writer uses the ordinary episode outline for both kinds of deal. For comedy, Qwen starts with an absurd item or backstory and plays the negotiation straight. The writer chooses the jokes. When a reviewed Qwen4 archive is available it samples up to eight full visits from separate episodes, favoring similar deals and conversational humor. The original excerpt library remains the fallback.
 
 The local writer keeps the original staging and checks prices, spoken length and the deal outcome. It can correct individual lines without rewriting the whole scene. The optional OpenAI comedy writer pitches three premises, selects one and reviews the dialogue for humor as well as continuity. Those scripts carry `story+comedy-v5`. Local comedy uses `comedy_angle=freeform` and the usual `story-v4` dialogue review.
 
@@ -123,11 +117,7 @@ For Ref2VA the writer plans around the same 24 fps shot lengths as the renderer.
 
 The video prompts use handheld broadcast framing and physical interaction with the item. The two-person counter images use the action described in the first shot for that pairing. The local writer keeps the draft’s camera and action directions. For OpenAI, a separate review assesses the timed script, camera framing, prop size and gestures. It can supply revised directions for individual shots in the same pass. The producer validates the edits and recomputes timing while keeping the lines and prices intact. An unworkable premise or pacing problem goes back to the writer. Ref2VA scripts record `estimated_duration_sec` and the frame budget for each shot. Scripts that pass the staging review also record `video_review`. Actual speech, lip sync and picture quality still depend on the render.
 
-The producer transcribes each new Ref2VA take on CPU before it enters the edit. Whisper hears the isolated audio without seeing the script. The checker compares words and prices and rejects broken amounts such as “one two hundred dollars” before number normalization. It can trim extra speech or a stray opening sound across a quiet gap. It cuts picture and sound together and transcribes the cut again. The cut must preserve every word.
-
-The checker allows natural variations in articles, unstressed helping verbs and word spacing. A conversational lead-in like “Okay” can precede the intact line. The checker still flags stray speech and changes to prices. For a retake the renderer can stress a pronoun, expand a contraction or spell out a pronunciation. These cues leave the approved script intact.
-
-A rejected take gets up to two fresh performances. Retakes keep the reference image, voice and video adapter, simplify the directions and spell out whole-dollar prices. The renderer can shorten a take with extra speech by one 17-frame block. Each retake is checked against the approved line. After three failures Studio holds the episode while the queue continues. A manual retry skips the known failed seed when the inputs match. The cache records the accepted seed, transcript and frame count, plus any alternate prompt and generated length. Speech recognition can still miss stutters or mishear names.
+The producer checks each rendered clip for usable audio, intact video and the expected frame count before adding it to the edit. It keeps the dialogue as rendered. A manual shot repair uses a fresh seed and leaves other shots in place.
 
 For unstarted, automatically generated Studio slots, `StudioQueue.request_rewrites(batch_id, episode_ids)` marks existing scripts for replacement. Use the producer lock when reserving slots. The original data stays in the catalog, and a reserved script cannot render. Studio counts it under scripts to write. On reaching the first reserved slot, the worker groups the replacements into one writing session. Each reviewed script keeps the original slot ID and comedy designation. A failed rewrite leaves the old script blocked. After repeated failures the worker continues unaffected renders and reports a batch error for retry. Viewer submissions and started renders are ineligible.
 

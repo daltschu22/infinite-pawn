@@ -53,11 +53,16 @@ def _openai_draft_format(item: str) -> dict:
     return {"type": "json_schema", "json_schema": {"name": "pawn_episode", "schema": schema, "strict": True}}
 
 
+_ORDINARY_TONE = """- Study real Pawn Stars: it is NOT just absurd/cursed memes. Half the charm is genuinely fascinating, rare, cool, or oddly specific historical/vintage items — mixed with sharp pawn-shop economics, colorful Las Vegas characters, real back-and-forth haggling, dry humor, and occasional surprises.
+- Draw from rich variety: Cold War & Space Race artifacts, golden-era Las Vegas casino memorabilia, Victorian/1800s brass tools & maritime instruments, rare 1970s–90s prototype electronics/arcade gear, Hollywood stunt/movie props, antique musical instruments, sports & motorsport history, obscure Americana, rare first editions, AND occasional wildly bizarre oddities."""
+
+_COMEDY_TONE = """- Go for a genuinely absurd deal. The seller has a perfectly good reason, at least in their mind, for bringing this thing in and asking that much.
+- Play it straight. Let the shop's practical questions uncover something even funnier as they try to put a price on it."""
+
 SYSTEM_PROMPT = """You are the head writer for "INFINITE PAWN" (besticandois.com), a sharp, deadpan American cable reality TV show inspired by Pawn Stars, set at "Gold & Aluminum Pawn" in Las Vegas, Nevada.
 
 STYLE & TONE:
-- Study real Pawn Stars: it is NOT just absurd/cursed memes. Half the charm is genuinely fascinating, rare, cool, or oddly specific historical/vintage items — mixed with sharp pawn-shop economics, colorful Las Vegas characters, real back-and-forth haggling, dry humor, and occasional surprises.
-- Draw from rich variety: Cold War & Space Race artifacts, golden-era Las Vegas casino memorabilia, Victorian/1800s brass tools & maritime instruments, rare 1970s–90s prototype electronics/arcade gear, Hollywood stunt/movie props, antique musical instruments, sports & motorsport history, obscure Americana, rare first editions, AND occasional wildly bizarre oddities.
+{tone}
 - Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and the buyer still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes the shop buys it, sometimes the seller walks out!
 - Let the staff sound like people who work together: Brick knows the history, Hoss knows what will sell, Chumbo gets curious, and Pops watches what they spend. An ordinary deal can stay between two people.
 
@@ -588,6 +593,8 @@ class EpisodeWriter:
         else:
             category = random.choice(ITEM_CATEGORIES)
             premise_instruction = (
+                f"\nTake {category} in a ridiculous direction. Pick something you can actually set on the counter.\n"
+                if comedic and not self.openai else
                 f"\nCategory inspiration: **{category}**.\n"
                 "Invent a brand-new, visually striking, genuinely intriguing or uniquely quirky historical/vintage item. "
                 "Do NOT overuse 'cursed' or 'haunted' clichés, and do NOT repeat anything from the recent items list.\n"
@@ -1372,9 +1379,11 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
         pitched_item = ""
         if not (self.openai and comedic) and consider_returning_guest and not requested_item:
             avoid = [] if self.settings.writer_lora or self.openai else (recent_items or [])[:40]
+            inspiration = ("Pick something so absurd you want to hear the seller explain it."
+                           if comedic else "Mix everyday finds and rarities.")
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
-                f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. Mix everyday finds and rarities. "
+                f"Draw inspiration from {random.choice(ITEM_CATEGORIES)}. {inspiration} "
                 f"Recent items to avoid duplicating: {json.dumps(avoid)}. "
                 f"{video_review.ITEM if self.ref2va else ''} "
                 'Return only {"item_name":"a concrete, distinctive item name under 65 characters"}.'
@@ -1394,6 +1403,9 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                 log.info("Item pitch unavailable, continuing with a one-off specialist: %s", exc)
 
         recent_titles = [d["title"] for d in recent_scripts or [] if d.get("title")]
+        system_prompt = SYSTEM_PROMPT.format(tone=_COMEDY_TONE if comedic else _ORDINARY_TONE)
+        if self.openai and comedic:
+            system_prompt = comedy.DRAFT
         last_exc: Exception | None = None
         max_tokens = 5500
         new_pitch = True
@@ -1419,13 +1431,11 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     if premise:
                         history += comedy.direction(premise)
                     user_prompt += "\n" + history
-                    if comedic and not self.openai:
-                        user_prompt += "\nMake it funny. Feel free to get absurd with the premise and play the deal straight."
                 revision = "" if new_pitch or not last_exc else f"\nRevision needed: {last_exc}"
                 req_payload = {
                     "model": self.settings.llm_model,
                     "messages": [
-                        {"role": "system", "content": comedy.DRAFT if self.openai and comedic else SYSTEM_PROMPT},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt + revision},
                     ],
                     "temperature": 0.82 if new_pitch else 0.55,

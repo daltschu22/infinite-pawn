@@ -151,7 +151,7 @@ h1 { margin-right: auto; }
   color: white;
 }
 
-#tv-player, #poster {
+#tv-player, #poster, .channel-wordmark {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -159,6 +159,8 @@ h1 { margin-right: auto; }
   object-fit: contain;
   pointer-events: none;
 }
+
+#poster:not([hidden]) + .channel-wordmark { display: none; }
 
 #play-btn {
   position: absolute;

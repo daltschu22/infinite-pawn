@@ -120,12 +120,13 @@ def probe_stream_durations(video_path: Path) -> tuple[float, float]:
 
 
 def _draw_channel_bug(draw: ImageDraw.ImageDraw, bible: dict[str, Any], width: int) -> None:
-    """Draw the persistent top-right LIVE channel bug onto an RGBA overlay."""
+    """Draw the persistent top-right channel wordmark onto an RGBA overlay."""
     scale = width / 864.0
     bug_font = _load_font(max(11, int(13 * scale)), bold=True)
     bug_label = str(bible["show"].get("domain") or bible["show"]["title"]).upper()
     lb = draw.textbbox((0, 0), bug_label, font=bug_font)
-    bug_w = (lb[2] - lb[0]) + int(36 * scale)
+    padding = int(12 * scale)
+    bug_w = (lb[2] - lb[0]) + 2 * padding
     bug_h = int(30 * scale)
     bug_x = width - bug_w - int(18 * scale)
     bug_y = int(14 * scale)
@@ -136,11 +137,7 @@ def _draw_channel_bug(draw: ImageDraw.ImageDraw, bible: dict[str, Any], width: i
         outline=(212, 168, 67, 235),
         width=max(1, int(2 * scale)),
     )
-    dot_r = int(4.5 * scale)
-    dot_cx = bug_x + int(14 * scale)
-    dot_cy = bug_y + bug_h // 2
-    draw.ellipse([dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r], fill=(225, 45, 45, 255))
-    draw.text((dot_cx + int(10 * scale), bug_y + int(7 * scale)), bug_label, font=bug_font, fill=(246, 224, 152, 245))
+    draw.text((bug_x + padding - lb[0], bug_y + int(7 * scale)), bug_label, font=bug_font, fill=(246, 224, 152, 245))
 
 
 def render_channel_bug(
