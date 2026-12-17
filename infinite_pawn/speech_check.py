@@ -116,12 +116,18 @@ def _pronunciation(line: str, expected: str, recognized: str) -> str:
 
 # Unstressed articles and helping verbs often disappear in conversation.
 _WEAK_WORDS = frozenset("the am is are was were do does did have has had will would".split())
+_LEAD_IN = re.compile(r"^(?:well|so|now|hey|okay|ok|yeah|alright|all right) ")
 
 
 def different(expected: str, heard: str) -> bool:
     """Allow natural variations within a line without ignoring stray speech."""
     if not expected or not heard or re.findall(r"\d+", expected) != re.findall(r"\d+", heard):
         return True
+
+    # A casual pickup is fine when the entire scripted line follows it.
+    # Match only on the heard side so a missing scripted reply still counts.
+    if _LEAD_IN.sub("", heard) == expected:
+        return False
 
     def tokens(text: str) -> list[str]:
         text = re.sub(r"\bhaas\b", "hoss", text)
@@ -141,8 +147,7 @@ def different(expected: str, heard: str) -> bool:
 def _words_differ(wanted: list[str], got: list[str]) -> bool:
     if wanted == got:
         return False
-    # Compare just the parts that differ. Never discard an introduction or
-    # a missing ending merely because the rest of a long line matches.
+    # Compare the changed passages so a long matching suffix cannot hide stray speech.
     spelling_changes = 0
     for op, i, j, k, end in SequenceMatcher(None, wanted, got, autojunk=False).get_opcodes():
         if op == "equal":
