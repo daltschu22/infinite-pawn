@@ -171,7 +171,7 @@ _ADJACENT_AMOUNT = re.compile(
 )
 _SPOKEN_AMOUNT = (
     rf"(?:a |the )?{_NUMBER}(?:[- ](?:and )?{_NUMBER})*(?=[.!?,]|['’]s\b|$| "
-    rf"(?:cash|firm|today|for|on it|right now|and we|is more|is less|is too much|is too low)\b)"
+    rf"(?:cash|firm|today|for|if|on it|right now|and we|is more|is less|is too much|is too low)\b)"
 )
 # A confessional can contradict a locked bid, even without a negotiation beat.
 # Limit the broader check to offer lines so dates and counts survive elsewhere.

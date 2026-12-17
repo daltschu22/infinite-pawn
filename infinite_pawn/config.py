@@ -86,7 +86,7 @@ class Settings:
     library_dir: Path | None = None
 
     # The scriptwriter can run remotely while dataset preparation stays local.
-    writer_provider: str = "openai"
+    writer_provider: str = "local"
     llm_url: str = "http://localhost:8000/v1"
     llm_model: str = "spark"
     llm_api_key: str = field(default="", repr=False)
@@ -177,9 +177,7 @@ class Settings:
         height = (_env_int("PAWN_VIDEO_HEIGHT", 480) // 32) * 32
         frames = nearest_valid_frames(_env_int("PAWN_VIDEO_FRAMES", 124))
 
-        # Existing installations with a configured endpoint or adapter stay local until opted in.
-        legacy = os.environ.get("PAWN_WRITER_LORA") or os.environ.get("PAWN_LLM_URL")
-        provider = os.environ.get("PAWN_WRITER_PROVIDER", "local" if legacy else "openai").strip().lower()
+        provider = os.environ.get("PAWN_WRITER_PROVIDER", "local").strip().lower()
         return cls(
             data_dir=data_dir,
             library_dir=Path(os.environ["PAWN_LIBRARY_DIR"]) if os.environ.get("PAWN_LIBRARY_DIR") else None,

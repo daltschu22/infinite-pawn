@@ -452,7 +452,10 @@ class Store:
 
     def recent_scripts(self, limit: int = 24) -> list[dict]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT script_json FROM episodes ORDER BY rowid DESC LIMIT ?", (limit,))
+            rows = conn.execute(
+                "SELECT script_json FROM episodes WHERE status != 'cancelled' ORDER BY rowid DESC LIMIT ?",
+                (limit,),
+            )
             return [json.loads(row[0]) for row in rows if row[0]]
 
     def recent_item_names(self, limit: int = 40) -> list[str]:

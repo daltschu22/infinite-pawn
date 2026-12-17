@@ -656,15 +656,12 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
 
         shots_schema = []
         for idx, (beat, default_speaker, guidance) in enumerate(raw_beats, start=1):
-            if comedic and beat not in {"walk_in", "counter_question", "customer_story", "customer_ask"}:
-                # Keep the cuts and roles without feeding the writer stock appraisal and margin lines.
-                guidance = "Let the conversation follow naturally."
             shots_schema.append(
                 {
                     "index": idx,
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
-                    "dialogue": _outline(guidance),
+                    "dialogue": _outline(guidance) if self.openai else f"Typically 8–20 words: {_outline(guidance)}",
                     "action": "Concrete physical gesture/expression while speaking.",
                     "camera": "Broadcast reality-TV shot framing.",
                 }
@@ -684,7 +681,7 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
         )
 
         corpus_dir = self.settings.data_dir / "script_corpus"
-        real_excerpts = [] if comedic or self.settings.writer_lora or self.openai else sample_real_deal_excerpts(
+        real_excerpts = [] if self.settings.writer_lora or self.openai else sample_real_deal_excerpts(
             corpus_dir, count=2, max_chars=750
         )
         style_reference_block = ""
@@ -697,23 +694,15 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
                 f"{joined}\n"
             )
 
-        if comedic:
-            # The normal outline carries sample values for expensive collectibles.
-            # Leave the scale to the writer for an object with an entirely different market.
-            sample_ask = forced_ask or '"positive whole dollars"'
-            sample_appraised = '"whole dollars at resale"'
-            sample_offer = 0 if is_instant_pass else '"cash below resale, no more than asking"'
-            outcome_hint = ("Set a positive asking_price and make an actual cash offer. Keep the requested deal type. "
-                            "Choose plausible resale and offer amounts for this object. "
-                            + ("The customer accepts." if deal_closes else "The customer declines."))
-            if is_instant_pass:
-                outcome_hint = "The shop spots a reproduction and passes. Offer zero and leave the deal open."
         staff = "\n".join(f"- {key}: {person['name']}. {person['role']}" for key, person in random.sample(list(cast.items()), len(cast)))
         pacing = f"Stay near {len(shots_schema)} shots."
         if self.ref2va:
             if archetype in EPISODE_ARCHETYPES_FULL:
                 pacing = video_review.FULL
-            pacing += "\n" + video_review.STAGING
+            if self.openai:
+                pacing += "\n" + video_review.STAGING
+        prices = ("Use JSON integers for price fields. Leave the amounts in the fields for the dialogue editor."
+                  if self.openai else "Use whole dollars in the price fields. Write matching dollar figures in dialogue.")
         return f"""Write one complete episode of INFINITE PAWN using outline: **{_outline(archetype['id'])}**
 Story outline: {_outline(archetype['description'])}
 {premise_instruction}
@@ -735,8 +724,7 @@ or negotiation. Let the first exchange lead into the rest of the deal. Avoid tel
 When an earlier shop bid or seller counter improves the story,
 include "new_price" in that shot as a whole dollar amount. Let earlier shop bids rise toward the final_offer,
 seller counters fall toward it. The shop makes the last offer. Make the seller's decision unmistakable.
-Use JSON integer values for asking_price, appraised_value, final_offer and new_price. No currency signs or words in these fields. Put the money in the fields,
-not the dialogue. Draft the exchange in plain words. The dialogue editor will put the amounts into the scene.
+{prices}
 
 Recent items already used (DO NOT repeat):
 {recent_block}
@@ -1128,7 +1116,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
     def _write_dialogue(self, raw: dict, headers: dict, history: str, comedic: bool,
                         plan: list[negotiation.Line], *, full: bool, repairs: dict[int, str] | None = None) -> None:
         """Lock the proposed transaction and edit only words. Retry individual lines in context."""
-        if self.openai and comedic and repairs is None:
+        if (comedic or not self.openai) and repairs is None:
             # Keep the first performance intact wherever it fits the actual deal and shot.
             repairs = {}
             for shot, line in zip(raw["shots"], plan, strict=True):
@@ -1145,7 +1133,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
         names = {key: actor["name"] for key, actor in self.bible["cast"].items()}
         brief["on_screen_names"] = names
         expert_name = str(raw.get("expert_name") or "")
-        instructions = comedy.EDIT if comedic else (
+        instructions = comedy.EDIT if self.openai and comedic else (
             "Edit this pawn shop conversation for natural, relaxed American speech. Keep the concrete details. "
             "The customer is selling or borrowing. Shop staff buy or lend. On a loan the customer keeps ownership. "
             "Respect the deal outcome. Use everyday language and let the item drive the bargaining."
@@ -1223,7 +1211,15 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
             context = {"item": raw["item_name"], "speaker": names.get(slot.speaker, slot.speaker),
                        "purpose": slot.purpose or slot.beat,
                        "transaction": raw.get("deal_type", "sale"), "accepted": raw["deal_closed"]}
-            if index > 1:
+            if not self.openai and "shorten" in pending[index]:
+                # A confessional or cutaway can be unrelated to the preceding speaker.
+                context["line_to_shorten"] = raw["shots"][index - 1]["dialogue"]
+                hint = "Shorten the supplied line in the same voice. Keep its meaning. " + hint
+            elif slot.beat == "exit_interview":
+                # The seller is outside reflecting on the deal, not answering the last cutaway.
+                context["final_offer"] = raw["final_offer"]
+                context["outside_after_deal"] = True
+            elif index > 1:
                 context["respond_to"] = raw["shots"][index - 2]["dialogue"]
             if repairs:
                 context["review"] = repairs[index]
@@ -1256,7 +1252,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
 
     def _pitch_comedy(self, angle: str, recent: list[str], requested: str, notes: str,
                       headers: dict[str, str]) -> dict[str, str]:
-        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [] if self.settings.writer_lora or self.openai else recent[:20],
+        brief = {"inspiration": _COMEDY_ANGLES[angle], "avoid": [],
                  "setting": "" if requested else random.choice(CUSTOMER_DEMOGRAPHICS),
                  "viewer_item": requested, "viewer_notes": notes}
         request = {
@@ -1264,14 +1260,6 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
             "messages": [{"role": "system", "content": comedy.PITCH + ("\n" + video_review.ITEM if self.ref2va else "")},
                          {"role": "user", "content": json.dumps(brief)}],
         }
-        if self.settings.writer_lora:
-            pitch = {"type": "object", "properties": {k: {"type": "string"} for k in comedy.PITCH_FIELDS},
-                     "required": list(comedy.PITCH_FIELDS), "additionalProperties": False}
-            request["response_format"] = {
-                "type": "json_object",
-                "schema": {"type": "object", "required": ["pitches"], "additionalProperties": False,
-                           "properties": {"pitches": {"type": "array", "items": pitch, "minItems": 3, "maxItems": 3}}},
-            }
         result = self._request_json(request, headers, timeout=90)
         choices = comedy.usable_pitches(result, requested, recent)
         # Read the actual contenders cold, without the pitch writer's preferred order.
@@ -1314,7 +1302,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
         result = review(negotiation.REVIEW + rules + terms, transcript)
         if result.get("verdict") != "ACCEPT" or not str(result.get("reason", "")).strip():
             raise negotiation.DialogueRejected(result, len(script.shots))
-        if script.comedy_angle:
+        if self.openai and script.comedy_angle:
             result = review(comedy.REVIEW, comedy.transcript(script))
             comedy.check_review(result, script)
         log.info("Dialogue review passed for %s: %s", script.title, str(result["reason"])[:250])
@@ -1373,7 +1361,11 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
         """Generate a full structured episode script via the configured OpenAI-compatible LLM."""
         archetype = _choose_archetype(archetype_id, episode_length=self.settings.episode_length)
         full = archetype in EPISODE_ARCHETYPES_FULL
-        comedy_angle = _choose_comedy_angle(recent_scripts or []) if comedic else ""
+        # Local comedy uses the same show outline and examples as an ordinary deal.
+        # Keep a marker for Studio rewrites without assigning a premise or judging jokes.
+        comedy_angle = ""
+        if comedic:
+            comedy_angle = _choose_comedy_angle(recent_scripts or []) if self.openai else "freeform"
         headers = {"Content-Type": "application/json"}
         if self.settings.llm_api_key:
             headers["Authorization"] = f"Bearer {self.settings.llm_api_key}"
@@ -1383,7 +1375,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
             archetype["uses_expert"] and bool(self.bible.get("returning_experts")) and random.random() < 0.35
         )
         pitched_item = ""
-        if not comedic and consider_returning_guest and not requested_item:
+        if not (self.openai and comedic) and consider_returning_guest and not requested_item:
             avoid = [] if self.settings.writer_lora or self.openai else (recent_items or [])[:40]
             pitch = (
                 f"Choose one specific item a customer might bring to a Las Vegas pawn shop. "
@@ -1414,7 +1406,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
             try:
                 if new_pitch:
                     premise = (self._pitch_comedy(comedy_angle, recent_items or [], requested_item, notes, headers)
-                               if comedic else None)
+                               if self.openai and comedic else None)
                     if premise:
                         pitched_item = premise["item_name"]
                     guest_matches = {}
@@ -1432,11 +1424,13 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     if premise:
                         history += comedy.direction(premise)
                     user_prompt += "\n" + history
+                    if comedic and not self.openai:
+                        user_prompt += "\nMake it funny."
                 revision = "" if new_pitch or not last_exc else f"\nRevision needed: {last_exc}"
                 req_payload = {
                     "model": self.settings.llm_model,
                     "messages": [
-                        {"role": "system", "content": comedy.DRAFT if comedic else SYSTEM_PROMPT},
+                        {"role": "system", "content": comedy.DRAFT if self.openai and comedic else SYSTEM_PROMPT},
                         {"role": "user", "content": user_prompt + revision},
                     ],
                     "temperature": 0.82 if new_pitch else 0.55,
@@ -1474,7 +1468,10 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     raise ValueError(f"Keep the selected item_name exactly as written: {pitched_item!r}")
                 title = str(raw.get("title") or item[:48]).strip()
                 if comedy.repeated(title, recent_titles):
-                    raise ValueError(f"Episode title already used: {title!r}. Give this deal a unique title.")
+                    if self.openai or comedy.repeated(item, recent_titles):
+                        raise ValueError(f"Episode title already used: {title!r}. Give this deal a unique title.")
+                    # A fresh item can supply the label without discarding a whole local draft.
+                    raw["title"] = item
                 # Snap non-viewer prices to realistic cash denominations (never $351!)
                 if requested_price and int(requested_price) > 0:
                     raw["asking_price"] = int(requested_price)
@@ -1549,7 +1546,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                                                comedy_angle=comedy_angle)
                 if len(script.shots) != len(raw["shots"]):
                     raise ValueError("Give every shot distinct dialogue")
-                if self.ref2va:
+                if self.ref2va and self.openai:
                     video_review.duration(script, full)
                 try:
                     self._review_episode(script, headers, plan)
@@ -1564,13 +1561,19 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                         raise ValueError("A revision lost a line of dialogue")
                     script = revised
                     self._review_episode(script, headers, plan)
-                if self.ref2va:
+                if self.ref2va and self.openai:
                     script = self._review_video(script, raw, headers, full)
-                script.script_review = "story+comedy-v5" if script.comedy_angle else "story-v4"
+                elif self.ref2va:
+                    # The local outline targets a runtime. Only a single take has a hard speech budget.
+                    script.estimated_duration_sec = video_review.duration(script, full=False)
+                script.script_review = "story+comedy-v5" if self.openai and comedic else "story-v4"
                 script.writer_lora = self.settings.writer_lora
                 if self.openai:
                     script.writer_model = self.openai_usage[-1]["model"]
                     script.writer_effort = self.openai_usage[-1]["reasoning_effort"] or ""
+                else:
+                    script.writer_model = (self.settings.spark_llm_mode if self.settings.llm_model == "spark"
+                                           else self.settings.llm_model)
                 return script
             except WriterAPIError:
                 raise
