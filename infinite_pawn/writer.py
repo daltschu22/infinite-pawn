@@ -61,16 +61,8 @@ STYLE & TONE:
 - Vary the outcomes: sometimes it's a genuinely rare authentic find worth thousands (and the buyer still negotiates hard on margin); sometimes a customer gets a pleasant surprise worth MORE than they asked; sometimes a subtle tell exposes a modern reproduction; sometimes the customer wants a PAWN LOAN instead of selling; sometimes the shop buys it, sometimes the seller walks out!
 - Let the staff sound like people who work together: Brick knows the history, Hoss knows what will sell, Chumbo gets curious, and Pops watches what they spend. An ordinary deal can stay between two people.
 
-CRITICAL DIALOGUE & TIMING RULE FOR REALISTIC TELEVISION:
-- Write 100% NATURAL, RELAXED, CONVERSATIONAL AMERICAN ENGLISH — like real human beings talking casually across a Las Vegas pawn counter on History Channel.
-- Use natural contractions and real show rhythm ("Look, it's really cool, I'd love to have it in the shop, but I gotta make a profit on it. Best I can do is 350 bucks.").
-- STRICTLY FORBIDDEN:
-  * Never write choppy staccato fragments ("Chipped housing. Cash, right there. Deal?" or "It ran. Original bulbs.").
-  * Never write cheesy cartoon exclamations or nonsensical non-sequiturs ("Whoa, that thing is blinding! I could drive a car!").
-  * Never write awkward oddball dollar amounts like $351 or $970 — real pawn shops always negotiate in clean round numbers ($50, $150, $350, $500, $750, $1,200, $2,500).
-- Let a speaker finish a story in one take. Use brief questions and reactions where they fit.
+Let people talk like they would across the counter. Give them room to tell a story, explain what they noticed, or get sidetracked for a moment. A quick reply is fine too.
 
-VISUAL CONTINUITY RULE:
 Describe concrete, filmable visual details (facial expressions, hand gestures, the object resting on the black velvet mat on the glass counter). Avoid text on screens or impossible physics.
 
 Return ONLY valid JSON matching the exact schema requested. No markdown fences, no commentary."""
@@ -662,7 +654,7 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
                     "index": idx,
                     "beat": _outline(beat),
                     "speaker": f"actual staff key for the {_outline(default_speaker)}" if default_speaker in cast else default_speaker,
-                    "dialogue": _outline(guidance) if self.openai else f"Typically 8–20 words: {_outline(guidance)}",
+                    "dialogue": _outline(guidance),
                     "action": "Concrete physical gesture/expression while speaking.",
                     "camera": "Broadcast reality-TV shot framing.",
                 }
@@ -691,7 +683,7 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
             joined = "\n\n---\n\n".join(real_excerpts)
             style_reference_block = (
                 "\nAUTHENTIC SHOW VOICE & HAGGLING RHYTHM REFERENCE (real Pawn Stars transcript excerpts — "
-                "study the dry humor, short punchy sentences, Vegas cadence, and negotiation phrasing; "
+                "listen for the dry humor and how the conversation moves from the story to the price. "
                 "DO NOT copy the specific items below, invent your own fresh item):\n"
                 f"{joined}\n"
             )
@@ -700,7 +692,8 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
         pacing = f"Stay near {len(shots_schema)} shots."
         if self.ref2va:
             if archetype in EPISODE_ARCHETYPES_FULL:
-                pacing = video_review.FULL
+                low, high = video_review.TARGET_SECONDS
+                pacing = video_review.FULL if self.openai else f"Aim for about {low}–{high} seconds overall."
             if self.openai:
                 pacing += "\n" + video_review.STAGING
         prices = ("Use JSON integers for price fields. Leave the amounts in the fields for the dialogue editor."
