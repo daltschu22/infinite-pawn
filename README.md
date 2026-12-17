@@ -85,6 +85,10 @@ Set `PAWN_CAST_AUDIO_REFINE=1` for Spark Studio with `PAWN_VIDEO_MODE=ref2va_tur
 
 The pass follows [Adudeguyman’s H3 AudioRefine](https://github.com/Adudeguyman/ComfyUI-H3-AudioRefine) using built-in ComfyUI nodes. It needs the AV latent split and join nodes (`LTXVSeparateAVLatent` and `LTXVConcatAVLatent`). The second sampler keeps the trained LoRA, drops the Turbo adapter, and runs Euler with the simple schedule, 0.5 denoise and guidance 1. Studio estimates main cast and guest times separately.
 
+For a second, optional pass on the producer, run `PYTHON=python3.10 scripts/setup-cast-denoise.sh` and set `PAWN_CAST_DENOISE_LORA` to the basename of the selected Ref2VA adapter, including `.safetensors` and omitting the strength. Leave the value blank to disable it. The installer creates a CPU environment and checks the model archive against its SHA-256 digest. Use the same `PAWN_DATA_DIR` for setup and production.
+
+During composition, DeepFilterNet3 removes background noise from main cast dialogue before stings and music are mixed. The producer loads the model once per episode, compensates for filter delay and matches the level of each line. It keeps the original clips for future mixes. Customers, appraisers and other adapters bypass this step. The render metadata records the denoiser used.
+
 ### 3. Extract Real Broadcast Refs & Music
 
 If you have source episodes locally (MKV/MP4 with embedded closed captions):

@@ -13,6 +13,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from . import cast_denoise
 from .audio_fx import ensure_audio_fx, opening_tracks
 from .config import Settings
 from .db import Store
@@ -576,6 +577,17 @@ class EpisodeCompositor:
                 check=True,
             )
 
+        speech_filters = [dialogue_filter(clip) for clip in shot_clips]
+        cleaned = {}
+        if cast_denoise.enabled(self.settings):
+            cleaned = cast_denoise.clean_lines(self.settings.data_dir, {
+                n: (clip, speech, frames * cast_denoise.RATE // FPS)
+                for n, (shot, clip, speech, frames) in enumerate(
+                    zip(script.shots, shot_clips, speech_filters, cut_frames, strict=True), 1
+                )
+                if shot.speaker in self.bible["cast"] and shot.dialogue.strip()
+            })
+
         # 2. Compose each shot with persistent static channel bug + optional fading lower-third chyron
         for position, (shot, raw_clip, frames) in enumerate(zip(script.shots, shot_clips, cut_frames), 1):
             overlay_png = comp_dir / f"overlay_{shot.index:02d}.png"
@@ -624,16 +636,21 @@ class EpisodeCompositor:
                 f"aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
                 f"apad=whole_dur={dur:.8f},atrim=0:{dur:.8f}"
             )
-            speech = dialogue_filter(raw_clip)
+            pcm = cleaned.get(position)
+            speech = f"[0:a]{speech_filters[position - 1]}"
+            if pcm is not None:
+                cmd += ["-f", "f32le", "-ar", str(cast_denoise.RATE), "-ac", "1", "-i", "pipe:0"]
+                speech = "[3:a]pan=stereo|c0=c0|c1=c0,aresample=44100"
             if sting_path and sting_path.is_file():
                 cmd += ["-i", str(sting_path)]
+                sting_input = 4 if pcm is not None else 3
                 afilter = (
-                    f"[0:a]{speech}[speech];"
-                    "[3:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
+                    f"{speech}[speech];"
+                    f"[{sting_input}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.38[sting];"
                     f"[speech][sting]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{audio_tail}[aout]"
                 )
             else:
-                afilter = f"[0:a]{speech},{audio_tail}[aout]"
+                afilter = f"{speech},{audio_tail}[aout]"
 
             cmd += [
                 "-filter_complex",
@@ -655,7 +672,7 @@ class EpisodeCompositor:
                 f"{dur:.8f}",
                 str(out_seg),
             ]
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, input=pcm, check=True)
             segments.append((out_seg, frames))
             cursor += frames
             if position == middle:

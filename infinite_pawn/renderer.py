@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from typing import Any
 
+from . import cast_denoise
 from .backends import cast_refinement_enabled
 from .backends.base import MediaBackend
 from .backends.comfyui import ComfyUIBackend
@@ -309,6 +310,8 @@ class EpisodeRenderer:
             raise ValueError("Repair requires a Ref2VA dialogue shot")
         if use_ref2va:
             check_installation(self.settings.data_dir)
+        if cast_denoise.enabled(self.settings):
+            cast_denoise.check_installation(self.settings.data_dir)
         uses_external_voice = use_ref2va or use_comfy_video
         real_plates_dir = self.settings.bible_assets_dir / "real_plates"
         has_real_plates = (

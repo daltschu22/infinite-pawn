@@ -13,6 +13,7 @@ import subprocess
 import time
 from typing import Any
 
+from . import cast_denoise
 from .backends import cast_refinement_enabled, create_backend
 from .compositor import EpisodeCompositor, probe_duration
 from .config import Settings
@@ -244,6 +245,7 @@ class EndlessProducer:
                         "mode": self.settings.video_mode,
                         "video_lora": Path(self.settings.video_lora).name,
                         "cast_audio_refine": cast_refinement_enabled(self.settings),
+                        "cast_denoise": "DeepFilterNet3" if cast_denoise.enabled(self.settings) else "",
                     },
                 })
             compose_sec = time.monotonic() - t_after_render

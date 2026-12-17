@@ -99,6 +99,7 @@ class Settings:
     video_mode: str = "ref2va_turbo"  # fasth3 | ref2va_turbo | ref2va_full
     voice_engine: str = "drama3"  # Separate speech synthesis for audio-driven backends
     cast_audio_refine: bool = False
+    cast_denoise_lora: str = ""
     video_lora: str = ""  # optional LoRA spec e.g. /path/to/pawn_stars_v1.safetensors:0.85
     lora_trigger: str = ""  # optional trigger word e.g. pawnstars_tv
 
@@ -193,6 +194,7 @@ class Settings:
             video_mode=os.environ.get("PAWN_VIDEO_MODE", "ref2va_turbo").strip().lower(),
             voice_engine=os.environ.get("PAWN_VOICE_ENGINE", "drama3").strip().lower(),
             cast_audio_refine=_env_bool("PAWN_CAST_AUDIO_REFINE"),
+            cast_denoise_lora=os.environ.get("PAWN_CAST_DENOISE_LORA", "").strip(),
             video_lora=os.environ.get("PAWN_VIDEO_LORA", "").strip(),
             lora_trigger=os.environ.get("PAWN_LORA_TRIGGER", "").strip(),
             spark_ssh=os.environ.get("PAWN_SPARK_SSH", "").strip(),
