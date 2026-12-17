@@ -74,9 +74,6 @@ def _normalized(normalize, line: str) -> str:
     # The normalizer otherwise expands "what'd I" to "what would I".
     line = _PAST_QUESTION.sub(r"\1 did", line)
     text = normalize(line.replace("’", "'")).replace("$", "")
-    # The unstressed "are" in this greeting can disappear in casual speech.
-    # Keep the rest of the greeting and any following question intact.
-    text = re.sub(r"\bhow are you doing\b", "how you doing", text)
     text = re.sub(r"\b(?:maitre|may truh) (?:ds|dees)\b", "maitre ds", text)
     # Whisper can transcribe the same contraction as "em" or "them".
     return re.sub(r"\bem\b", "them", text)
@@ -117,42 +114,57 @@ def _pronunciation(line: str, expected: str, recognized: str) -> str:
     return cue if cue != line else ""
 
 
-def different(expected: str, heard: str) -> bool:
-    """Compare normalized spoken words. Never let a matching suffix hide a false start."""
-    # Normalize common alternative spellings of the same sounds.
-    def tokens(text: str) -> list[str]:
-        text = re.sub(r"\byou are\b", "your", text)
-        return re.sub(r"\b(\w+) is\b", r"\1s", text).split()
+# Unstressed articles and helping verbs often disappear in conversation.
+_WEAK_WORDS = frozenset("the am is are was were do does did have has had will would".split())
 
-    wanted, got = tokens(expected), tokens(heard)
-    if not wanted or not got:
+
+def different(expected: str, heard: str) -> bool:
+    """Allow natural variations within a line without ignoring stray speech."""
+    if not expected or not heard or re.findall(r"\d+", expected) != re.findall(r"\d+", heard):
         return True
+
+    def tokens(text: str) -> list[str]:
+        text = re.sub(r"\bhaas\b", "hoss", text)
+        return re.sub(r"\b(?:a|an)\b", "the", text).split()
+
+    if not _words_differ(tokens(expected), tokens(heard)):
+        return False
+
+    # Whisper sometimes expands a contraction on just one side.
+    def contractions(text: str) -> str:
+        text = re.sub(r"\byou are\b", "your", text)
+        return re.sub(r"\b(\w+) is\b", r"\1s", text)
+
+    return _words_differ(tokens(contractions(expected)), tokens(contractions(heard)))
+
+
+def _words_differ(wanted: list[str], got: list[str]) -> bool:
     if wanted == got:
         return False
-    if re.findall(r"\d+", expected) != re.findall(r"\d+", heard):
-        return True
-    # A compound can be heard as two words. Require the same letters and
-    # unchanged surrounding tokens, without forgiving extra spoken syllables.
-    if abs(len(wanted) - len(got)) == 1:
-        short, long = sorted((wanted, got), key=len)
-        return not any(word.isalpha() and len(word) >= 8 and word == long[i] + long[i + 1]
-                       and short[:i] == long[:i] and short[i + 1:] == long[i + 2:]
-                       for i, word in enumerate(short))
-    # Extra words, particularly before/after the scripted line, must fail.
-    if len(wanted) != len(got):
-        return True
-    changes = [(a, b) for a, b in zip(wanted, got) if a != b]
-    # Whisper often spells the cast nickname "Haas". Require the rest
-    # of the line to match, even if another word sounds similar.
-    if changes == [("hoss", "haas")]:
-        return False
-    # Allow one similarly spelled substitution in a longer utterance.
-    if len(wanted) < 7 or len(changes) != 1:
-        return True
-    a, b = changes[0]
-    # Keep short changes like "them" to "him" and "can" to "can't" out
-    # of the spelling allowance. A retake can say the full word instead.
-    return min(len(a), len(b)) < 4 or SequenceMatcher(None, a, b).ratio() < 0.6
+    # Compare just the parts that differ. Never discard an introduction or
+    # a missing ending merely because the rest of a long line matches.
+    spelling_changes = 0
+    for op, i, j, k, end in SequenceMatcher(None, wanted, got, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        left, right = wanted[i:j], got[k:end]
+        if op != "replace":
+            words = left or right
+            if i and j < len(wanted) and len(words) == 1 and words[0] in _WEAK_WORDS:
+                continue
+            return True
+
+        # Compounds may change spelling slightly when joined ("all right").
+        a, b = "".join(left), "".join(right)
+        if a == b:
+            continue
+        if min(len(left), len(right)) != 1 or min(len(a), len(b)) < 4:
+            return True
+        spelling_changes += 1
+        threshold = 0.9 if len(left) != len(right) or len(wanted) < 7 else 0.6
+        if spelling_changes > 1 or SequenceMatcher(None, a, b).ratio() < threshold:
+            return True
+    return False
 
 
 def isolated_line(words, normalize, line: str, pcm, fps: int) -> tuple[int, int] | None:
