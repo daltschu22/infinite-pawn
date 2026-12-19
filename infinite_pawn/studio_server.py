@@ -259,9 +259,9 @@ def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]],
 
 
 def _music_files(directory: Path) -> dict[str, Path]:
-    """Expose just the background recordings. Active files take priority over retired copies."""
+    """List recordings for Studio. Only top-level files are eligible for episode mixes."""
     tracks = {}
-    for folder in (directory, directory / "retired"):
+    for folder in (directory, directory / "previews", directory / "retired"):
         if folder != directory and folder.is_symlink():
             continue
         for path in sorted(folder.glob("bed_*.wav")):
@@ -422,7 +422,8 @@ def create_studio_app(
             except (OSError, EOFError, wave.Error, ZeroDivisionError):
                 seconds = None  # A browser can still play some unsupported WAV encodings.
             tracks.append({"cue": cue, "seconds": seconds, "recent": recent.get(cue),
-                           "retired": path.parent != cfg.audio_fx_dir})
+                           "preview": path.parent == cfg.audio_fx_dir / "previews",
+                           "retired": path.parent == cfg.audio_fx_dir / "retired"})
         return tracks
 
     @app.get("/api/studio/music/{cue}")

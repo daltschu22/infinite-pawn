@@ -239,7 +239,9 @@ infinite-pawn produce --buffer 10
 
 ### Public station and local Studio
 
-Open **Background music** in Studio at `/music` to listen to the full recordings and see the most recent episode that used each track. Episode details link directly to the first and second tracks. Only the active list plays through automatically. Files in `audio_fx/retired/` remain available for manual listening outside the rotation.
+Open **Background music** in Studio at `/music` to listen to the full recordings and see the most recent episode that used each track. Episode details link directly to the first and second tracks.
+
+To audition a new recording privately, put a uniquely named `bed_*.wav` in `audio_fx/previews/`. Studio lists it under **For review**. Playback stops at the end of that list. Move an approved recording into `audio_fx/` to make it available for future mixes. Files in `audio_fx/retired/` remain available for manual listening. The `gen-music --missing-only` command skips names already present in any of these folders.
 
 Coolify runs the `infinite-pawn` service from `docker-compose.yaml`. Create the external data volume named by `PAWN_DATA_VOLUME` before starting it. The service listens on container port 8095 and publishes to host loopback port 8794. The Cloudflare Tunnel sends the public hostname to that loopback origin. The player tunes into `/live/stream.m3u8` and the backend clock runs continuously.
 

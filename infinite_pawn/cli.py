@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     p_tstwr.add_argument("--run-name", help="Defaults to the configured script adapter.")
 
     music = sub.add_parser("gen-music", help="Generate instrumental opening cues and dialogue beds on Spark.")
-    music.add_argument("--missing-only", action="store_true", help="Keep existing soundtrack recordings.")
+    music.add_argument("--missing-only", action="store_true", help="Skip existing, preview and retired recordings.")
     sync = sub.add_parser("sync-coolify", help="Push ready episodes to Coolify and import viewer submissions.")
     sync.add_argument("--pending-only", action="store_true", help="Only publish unacknowledged revisions.")
     sub.add_parser("backup-catalog", help="Save and verify an online SQLite snapshot in the NAS catalog folder.")
@@ -676,7 +676,9 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
         generated: dict[str, str] = {}
         for fname, secs, seed, caption in tracks:
             out_wav = settings.audio_fx_dir / fname
-            if args.missing_only and out_wav.is_file():
+            if args.missing_only and any((folder / fname).is_file() for folder in (
+                settings.audio_fx_dir, settings.audio_fx_dir / "previews", settings.audio_fx_dir / "retired"
+            )):
                 continue
             logging.info("Generating soundtrack cue %s", out_wav.name)
             backend.generate_music(caption, out_wav, lyrics="", seconds=secs, seed=seed)

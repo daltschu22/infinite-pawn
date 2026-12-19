@@ -450,6 +450,9 @@
       <audio id="track-player" controls preload="none" aria-label="Background track"></audio>
     </div>
     <div id="music-status" class="kpi-sub" role="status">Loading tracks…</div>
+    <h2 class="section-title" id="preview-heading" hidden>For review <span class="pill">Off air</span></h2>
+    <div class="tracks card" id="preview-tracks" hidden></div>
+    <h2 class="section-title" id="active-heading" hidden>In rotation</h2>
     <div class="tracks card" id="active-tracks" hidden></div>
     <details id="archive" hidden>
       <summary id="archive-label">Retired tracks</summary>
@@ -1014,19 +1017,26 @@
       const response = await fetch("/api/studio/music", {cache: "no-store"});
       if (!response.ok) throw new Error("Music unavailable");
       const tracks = await response.json();
-      const active = tracks.filter(t => !t.retired).length;
+      const group = t => t.preview ? "preview" : t.retired ? "retired" : "active";
+      tracks.sort((a, b) => Number(b.preview) - Number(a.preview));
+      const previews = tracks.filter(t => t.preview).length;
+      const retired = tracks.filter(t => t.retired).length;
+      const active = tracks.length - retired - previews;
       const requested = new URLSearchParams(location.search).get("track");
       const initial = tracks.findIndex(t => t.cue === requested);
-      const summary = `${active} in rotation · Most recent episode shown for each track`;
+      const summary = previews ? `${previews} for review · ${active} in rotation`
+        : `${active} in rotation · Most recent episode shown for each track`;
       status.textContent = requested && initial < 0 ? "That recording is unavailable." : summary;
       if (!tracks.length) {
         status.textContent = "No background recordings found.";
         return;
       }
       byId("music-player").hidden = false;
+      byId("preview-heading").hidden = byId("preview-tracks").hidden = !previews;
+      byId("active-heading").hidden = !previews || !active;
       byId("active-tracks").hidden = !active;
-      byId("archive").hidden = active === tracks.length;
-      byId("archive-label").textContent = `Retired tracks (${tracks.length - active})`;
+      byId("archive").hidden = !retired;
+      byId("archive-label").textContent = `Retired tracks (${retired})`;
       let current = -1;
       const rows = tracks.map((track, index) => {
         const row = document.createElement("button");
@@ -1035,13 +1045,13 @@
         const duration = track.seconds == null ? "" :
           `${Math.floor(track.seconds / 60)}:${String(track.seconds % 60).padStart(2, "0")}`;
         row.innerHTML = `<span aria-hidden="true" class="track-icon">▶</span>
-          <span><strong>${esc(trackName(track.cue))}</strong><small>${esc(track.recent || "No current episode")}</small></span>
+          <span><strong>${esc(trackName(track.cue))}</strong>${track.preview ? "" : `<small>${esc(track.recent || "No current episode")}</small>`}</span>
           <time>${duration}</time>`;
         row.onclick = () => {
           if (current === index && !player.paused) player.pause();
           else select(index, true);
         };
-        byId(track.retired ? "retired-tracks" : "active-tracks").append(row);
+        byId(group(track) + "-tracks").append(row);
         return row;
       });
       function showPlayback() {
@@ -1057,10 +1067,10 @@
           rows[current]?.removeAttribute("aria-current");
           current = index;
           rows[current].setAttribute("aria-current", "true");
-          byId("track-name").textContent = trackName(track.cue) + (track.retired ? " · Retired" : "");
+          byId("track-name").textContent = trackName(track.cue) + (track.preview ? " · Preview" : track.retired ? " · Retired" : "");
           if (track.retired) byId("archive").open = true;
-          byId("music-prev").disabled = index === 0 || index === active;
-          byId("music-next").disabled = index === active - 1 || index === tracks.length - 1;
+          byId("music-prev").disabled = index === 0 || group(tracks[index - 1]) !== group(track);
+          byId("music-next").disabled = index === tracks.length - 1 || group(tracks[index + 1]) !== group(track);
           player.src = "/api/studio/music/" + encodeURIComponent(track.cue);
           if (play) history.replaceState(null, "", "/music?track=" + encodeURIComponent(track.cue));
         }
@@ -1075,7 +1085,9 @@
       player.onpause = player.onplay = showPlayback;
       byId("music-prev").onclick = () => select(current - 1, true);
       byId("music-next").onclick = () => select(current + 1, true);
-      player.onended = () => { if (current + 1 < active) select(current + 1, true); };
+      player.onended = () => {
+        if (!tracks[current].retired && !byId("music-next").disabled) select(current + 1, true);
+      };
       select(Math.max(0, initial), false);
     }
 
