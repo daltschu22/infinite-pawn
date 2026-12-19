@@ -20,7 +20,7 @@ from .db import Store
 from .media_checks import FPS, SEGMENT_FRAMES, check_media, picture_frames, streams
 from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
-from .shot_timing import BUMPER_FRAMES, CARD_FRAMES
+from .shot_timing import BUMPER_FRAMES, CARD_FRAMES, trivia_break
 
 
 log = logging.getLogger(__name__)
@@ -465,7 +465,7 @@ class EpisodeCompositor:
         segments: list[tuple[Path, int]] = []
         cursor = BUMPER_FRAMES
         cut_frames = [picture_frames(streams(clip)[0]) for clip in shot_clips]
-        middle = max(2, len(script.shots) // 2)
+        break_after = trivia_break(script)
 
         # Persistent top-right channel bug (stays rock-steady across bumper, trivia card, and every cut; never fades)
         bug_png = comp_dir / "channel_bug.png"
@@ -521,10 +521,11 @@ class EpisodeCompositor:
         )
         segments.append((bumper_mp4, BUMPER_FRAMES))
 
-        # Optional mid-deal Pawn Stars black-and-gold History Trivia Card (inserted after beat 2 or 3!)
-        transition = None
+        # Only cover a scene break with the trivia card and its guitar cue.
+        # Without a card the two background tracks still crossfade.
+        transition = sum(cut_frames) / (2 * FPS)
         fact_card_mp4: Path | None = None
-        if script.history_facts:
+        if break_after is not None:
             fact_png = comp_dir / "history_fact_card.png"
             render_history_fact_card(script, item_image=item_ref, width=w, height=h, output_path=fact_png)
             fact_card_mp4 = comp_dir / "03b_fact_card.mp4"
@@ -558,7 +559,7 @@ class EpisodeCompositor:
                     "[vout]",
                     "-map",
                     "[aout]",
-                    *_video_options(BUMPER_FRAMES + sum(cut_frames[:middle])),
+                    *_video_options(BUMPER_FRAMES + sum(cut_frames[:break_after])),
                     "-c:a",
                     "alac",
                     "-sample_fmt",
@@ -672,16 +673,15 @@ class EpisodeCompositor:
             subprocess.run(cmd, input=pcm, check=True)
             segments.append((out_seg, frames))
             cursor += frames
-            if position == middle:
-                if fact_card_mp4:
-                    segments.append((fact_card_mp4, CARD_FRAMES))
-                    cursor += CARD_FRAMES
+            if position == break_after and fact_card_mp4:
+                segments.append((fact_card_mp4, CARD_FRAMES))
+                cursor += CARD_FRAMES
                 transition = (cursor - BUMPER_FRAMES) / FPS
 
         # Keep the exact score transition for future remixes without individual cuts.
         write_metadata(comp_dir / "timing.json", {
             "intro": bumper_dur, "transition": transition,
-            "card_duration": 3.0 if fact_card_mp4 and transition is not None else 0.0,
+            "card_duration": CARD_FRAMES / FPS if fact_card_mp4 else 0.0,
         })
 
         # 3. Concatenate bumper + all shots into assembled broadcast MP4

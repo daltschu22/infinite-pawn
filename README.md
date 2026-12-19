@@ -25,7 +25,7 @@
           ▼
   Phase 3 — Broadcast Compositor (Pillow + FFmpeg + MiniMax Music 3)
           │  • Opening Vegas bumper card + MiniMax Music 3 blues-rock riff
-          │  • Mid-deal black-and-gold History Trivia Popup Card
+          │  • Optional trivia card while the shop waits for an expert
           │  • Brass lower-third chyrons, live corner bug, cash-register chime, loudnorm
           ▼
   24/7 HLS station and web player (/live/stream.m3u8)
@@ -103,7 +103,9 @@ infinite-pawn test-shot --speaker chumbo --line "Wait a second, this Apollo slid
 
 Customer and appraiser voice references ship with the producer. It rotates one-off guests through the least recently used matching speakers, saves each episode’s assignments, and reserves four voices for returning appraisers. The clips directory records which guest voiced each rendered shot. [Voice sources and credits](infinite_pawn/bible/guest_voices/CREDITS.md)
 
-The producer picks two background tracks, favoring music that has played less recently in either half of the show. It treats a pair in reverse order as a repeat and saves the selections for retries. The opening theme plays on its own. For deals with a trivia card, the first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without a card use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
+The producer picks two background tracks, favoring music that has played less recently in either half of the show. It treats a pair in reverse order as a repeat and saves the selections for retries. The opening theme plays on its own. The editor can insert a trivia card between the call for a specialist and the start of the visit. The first background track fades out before the guitar riff and the second fades in when dialogue resumes. Deals without that break skip the card and riff and use a mid-deal crossfade. Place additional instrumental WAVs named `bed_*.wav` in the producer’s `audio_fx` directory to add them to the rotation.
+
+The customer answers the last offer at the counter. On an accepted deal the renderer uses the buyer’s two-shot to stage a handshake with the customer speaking. The parking lot interview follows the decision.
 
 The writer cycles through two comedy deals followed by one ordinary deal. The count carries across batches and excludes cancelled episodes. Air order stays shuffled. The local writer uses the ordinary episode outline for both kinds of deal. For comedy, Qwen starts with an absurd item or backstory and plays the negotiation straight. The writer chooses the jokes. When a reviewed Qwen4 archive is available it samples up to eight full visits from separate episodes, favoring similar deals and conversational humor. The original excerpt library remains the fallback.
 

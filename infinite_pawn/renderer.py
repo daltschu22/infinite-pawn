@@ -175,8 +175,8 @@ def build_video_prompt(
                 )
             elif shot.speaker == "customer":
                 gaze = (
-                    "Inside Gold & Silver Pawn Shop counter shot: the customer on the right speaks across the glass "
-                    "counter while gesturing toward the item; ONLY the customer speaks."
+                    "The customer on the right looks at the shop employee on the left. "
+                    "Only the customer speaks. The employee nods silently."
                 )
             else:
                 gaze = (
@@ -458,8 +458,14 @@ class EpisodeRenderer:
                     continue
 
             plate_kind = shot.set_name if shot.set_name in ("confessional", "parking_lot") else "counter"
-            reuse_key = (plate_kind, shot.speaker)
-            if has_real_plates and plate_kind == "counter" and shot.speaker != "customer" and (shot.speaker != "expert" or caller == "brick"):
+            handshake_plate = None
+            if script.deal_closed and shot.beat == "customer_final" and shot.speaker == "customer":
+                buyer = next((role for role in shot.cast_refs if role in self.bible["cast"]), None)
+                if buyer:
+                    handshake_plate = reused_keyframes.get(("counter", buyer))
+            reuse_key = ("handshake" if handshake_plate else plate_kind, shot.speaker)
+            if handshake_plate or (has_real_plates and plate_kind == "counter" and shot.speaker != "customer"
+                                   and (shot.speaker != "expert" or caller == "brick")):
                 shot_is_two_shot[shot.index] = True
 
             # Reuse already-composed real-set keyframe for the same (set, speaker) in this episode:
@@ -500,7 +506,17 @@ class EpisodeRenderer:
                     "zero text overlays, zero chyrons or price graphics."
                 )
 
-                if shot.set_name == "confessional":
+                if handshake_plate:
+                    # Restage the actual buyer's two-shot. The usual seller close-up
+                    # has neither the other person nor room for the handshake.
+                    ref_list = [handshake_plate]
+                    edit_prompt = (
+                        "Keep the same two people, their clothes, the shop and the item from image 1. "
+                        "The employee on the left and the customer on the right are clasping right hands "
+                        "in a handshake over the clear part of the counter. Both faces and the joined hands "
+                        f"are visible in a waist-up two-shot. {tv_look}"
+                    )
+                elif shot.set_name == "confessional":
                     ref_list = [plate_conf, person_ref]
                     edit_prompt = (
                         f"Edit the real reality TV confessional interview from image 1: replace the seated person with "

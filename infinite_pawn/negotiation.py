@@ -49,8 +49,8 @@ class Line:
 OPENING = """Usually the shop asks what the customer brought and where they got it.
 Sometimes the seller starts. Give the seller time to tell that story before naming a price."""
 
-CLOSING = """Let us hear whether the deal happens. Finish with a separate customer exit_interview
-in the parking lot about what the outcome means to them."""
+CLOSING = """After the shop's last offer, let the customer accept or decline out loud at the counter
+(customer_final). They shake hands if they agree. The parking lot exit_interview is their reflection afterward."""
 
 
 def plan(raw: dict, cast: dict) -> list[Line]:
@@ -84,15 +84,31 @@ def plan(raw: dict, cast: dict) -> list[Line]:
     appraisal = next((s for s in reversed(appraisals) if s["beat"] == "expert_appraisal"),
                      appraisals[-1] if appraisals else None)
     ask, value, final = raw["asking_price"], raw["appraised_value"], raw["final_offer"]
-    # A coworker can still get the last word at the counter before the interview.
-    decision = next((s for s in shots if s["speaker"] == "customer" and s["beat"] == "customer_final"
-                     and s["index"] > last["index"]), shots[-1])
     if not 0 <= final <= ask or ask <= 0 or (raw["deal_closed"] and not final):
         raise ValueError("The shop offer must fit the ask, and an accepted deal requires a positive offer")
     if value and final > value:
         raise ValueError("Do not offer more than this item's resale appraisal")
     if appraisal and not value:
         raise ValueError("Include the specialist's appraisal value")
+    # The customer answers the offer in the shop. If the draft jumped outside,
+    # let the dialogue editor write those two lines without discarding the story.
+    decision = None
+    if final:
+        for shot in reversed(shots[:-1]):
+            if shot["speaker"] != "customer" or shot["beat"] not in counters | {"haggle_close"}:
+                continue
+            if decision is None and shot["index"] > last["index"]:
+                decision = shot
+            elif shot["beat"] in {"customer_final", "haggle_close"}:
+                shot["beat"] = "customer_counter"
+        if decision is None:
+            decision = {"speaker": "customer", "dialogue": "", "action": "Answers the buyer across the counter.",
+                        "camera": "Medium shot at the counter"}
+            shots.insert(last["index"], decision)
+            shots[-1]["dialogue"] = ""
+            for i, shot in enumerate(shots, 1):
+                shot["index"] = i
+        decision["beat"] = "customer_final"
     result = []
     low, high = 0, ask
     for shot in shots:
@@ -330,7 +346,8 @@ def review_transcript(script: EpisodeScript, lines: list[Line]) -> str:
         dialogue = shot.dialogue
         if expected:
             dialogue = dialogue.replace(expected[0], f"[{roles.get(line.purpose, line.purpose)}]")
-        transcript.append(f"{shot.index}. {shot.speaker}: {dialogue}")
+        location = " (outside)" if shot.beat == "exit_interview" else ""
+        transcript.append(f"{shot.index}. {shot.speaker}{location}: {dialogue}")
     return "\n".join(transcript)
 
 
@@ -364,5 +381,5 @@ accept the improved final offer. Only the last shop offer determines the outcome
 Check the meaning of the words around the labels. Flag a speaker buying instead of selling,
 an extra spoken bid, a specialist appearing before a call, or a decision that contradicts the deal.
 For loans the shop holds the item. Taking the item home to think counts as declining today's offer.
-The listener must hear whether the deal happened, at the counter or in the exit interview.
+The listener should hear the decision at the counter before the outside interview.
 If the exchange makes sense, accept it."""

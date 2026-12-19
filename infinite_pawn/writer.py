@@ -80,6 +80,8 @@ _INTRO = (
     ("customer_ask", "customer", "Answer and say what you want for the item or how much you need to borrow."),
 )
 
+_DECISION = ("customer_final", "customer", "Answer the last offer at the counter. If you take it, shake hands.")
+
 # Short episode archetypes — selectable via PAWN_EPISODE_LENGTH=short
 EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
     {
@@ -103,7 +105,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             *_INTRO,
             ("brick_history", "brick", "Brick checks condition and authenticity, noting what it's actually worth if they default on the loan."),
             ("haggle_open", "brick", "Brick offers a realistic collateral loan amount lower than what the customer wanted."),
-            ("customer_counter", "customer", "Customer pushes back slightly or agrees so they can get their item back next month."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the Vegas parking lot feels relieved walking out with loan cash knowing they'll come back for it."),
         ],
     },
@@ -118,6 +120,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("pops_intervenes", "pops", "Pops walks over behind the counter, glares at Chumbo, and bluntly shuts down Chumbo's excitement."),
             ("chumbo_confessional", "chumbo", "Chumbo talking-head confessional deadpan defending his hilariously shaky business logic."),
             ("haggle_close", "brick", "Brick steps in with a realistic final cash offer while Chumbo nods sheepishly."),
+            _DECISION,
             ("exit_interview", "customer", "Customer outside in the Vegas parking lot reflects on dealing with Chumbo and Brick."),
         ],
     },
@@ -132,6 +135,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("pops_confessional", "pops", "Pops talking-head confessional grumbling that nobody makes real craftsmanship anymore, unlike the kids running his shop."),
             ("customer_counter", "customer", "Customer realizes Pops genuinely wants it and tries to hold firm on a strong counter-offer."),
             ("haggle_close", "pops", "Pops gruffly drops a take-it-or-leave-it cash offer — no nonsense, no games."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the parking lot reacts to haggling with the Old Man."),
         ],
     },
@@ -148,6 +152,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("customer_counter", "customer", "Customer pushes back across the counter with a lower but still hopeful counter-offer."),
             ("brick_confessional", "brick", "Brick confessional weighing how long it'll sit in the case versus how rare it really is."),
             ("haggle_close", "brick", "Brick delivers his firm 'meet me here or walk' final number (or closes the deal)."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the sunny Las Vegas parking lot reflects on taking the cash or walking out."),
         ],
     },
@@ -165,6 +170,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("haggle_open", "brick", "Brick throws out his opening cash offer now that they know how it works."),
             ("customer_counter", "customer", "Customer tries to bump Brick up a bit after the working demo."),
             ("haggle_close", "brick", "Brick hits them with his final take-it-or-leave-it offer to close or pass."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the Vegas parking lot reflects on the test and final outcome."),
         ],
     },
@@ -183,6 +189,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("haggle_open", "brick", "Brick makes his opening offer well below retail value."),
             ("customer_counter", "customer", "Customer cites the expert's appraisal and pushes back hard with a counter-offer."),
             ("haggle_close", "brick", "Brick delivers his final 'best I can do' cash offer across the counter."),
+            _DECISION,
             ("exit_interview", "customer", "Customer outside in the Vegas parking lot sums up the appraisal and deal outcome."),
         ],
     },
@@ -199,6 +206,7 @@ EPISODE_ARCHETYPES_SHORT: list[dict[str, Any]] = [
             ("customer_confessional", "customer", "Customer confessional laughing about haggling with the whole family at once."),
             ("haggle_open", "brick", "Brick makes his opening offer."),
             ("haggle_close", "brick", "After brief counter pushback, Brick lands on his final cash number."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the sunny Vegas parking lot sums up the deal."),
         ],
     },
@@ -228,7 +236,8 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("brick_pushback", "brick", "Brick raises his offer modestly, explaining auction fees and how long it could sit in the display case."),
             ("customer_counter_2", "customer", "Customer hesitates, counters lower, and tries to get Brick to meet them partway."),
             ("brick_confessional_2", "brick", "Quick tense confessional weighing whether to stretch a little further or let it walk."),
-            ("haggle_close", "brick", "Brick delivers his firm 'best I can do' final cash number and shakes hands (or passes)."),
+            ("haggle_close", "brick", "Brick delivers his firm 'best I can do' final cash number."),
+            _DECISION,
             ("exit_interview", "customer", "Customer outside in the sunny Vegas parking lot reflects on the appraisal and deal outcome."),
         ],
     },
@@ -251,8 +260,8 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("customer_counter_2", "customer", "Customer drops slightly again and asks Brick to meet in the middle."),
             ("chumbo_banter", "chumbo", "Chumbo chimes in behind the counter with funny side commentary that earns a glare from Brick."),
             ("brick_pushback_2", "brick", "Brick holds tight or bumps his number one last time with a pragmatic explanation."),
-            ("customer_final", "customer", "Customer thinks it over across the counter and either accepts the deal or decides to keep it."),
-            ("haggle_close", "brick", "Brick seals the handshake and tells Chumbo to write up the paperwork (or wishes them luck)."),
+            ("haggle_close", "brick", "Brick gives his last cash offer and waits for the customer to answer."),
+            _DECISION,
             ("exit_interview", "customer", "Customer outside in the sunny Vegas parking lot reacts to the final outcome."),
         ],
     },
@@ -277,6 +286,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("brick_pushback", "brick", "Brick comes up slightly while citing repair/resale risk."),
             ("customer_counter_2", "customer", "Customer makes one last compromise counter-offer."),
             ("haggle_close", "brick", "Brick lands on his final 'best I can do' cash offer across the counter."),
+            _DECISION,
             ("chumbo_confessional_2", "chumbo", "Chumbo wrap-up confessional joking about wanting to keep it for himself."),
             ("exit_interview", "customer", "Customer outside in the Vegas parking lot sums up the demo and deal."),
         ],
@@ -301,7 +311,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("brick_pushback", "brick", "Brick tells Chumbo to zip it and raises his offer modestly."),
             ("customer_counter_2", "customer", "Customer tries one more nudge to bump Brick up."),
             ("haggle_close", "brick", "Brick drops his firm final cash number — take it or leave it."),
-            ("customer_final", "customer", "Customer makes the final call across the counter (shakes hands or packs up)."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the sunny Vegas parking lot laughs about negotiating with the whole crew."),
         ],
     },
@@ -325,7 +335,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("customer_counter_2", "customer", "Customer comes down slightly for a final ask."),
             ("pops_intervenes", "pops", "Pops tells Brick bluntly to quit penny-pinching and buy it before it walks out the door."),
             ("haggle_close", "brick", "Brick shakes his head with a smirk and delivers the final deal-sealing number."),
-            ("customer_final", "customer", "Customer reacts across the counter — closes the deal or politely walks."),
+            _DECISION,
             ("exit_interview", "customer", "Customer outside in the Vegas parking lot reflects on haggling with three generations."),
         ],
     },
@@ -348,7 +358,7 @@ EPISODE_ARCHETYPES_FULL: list[dict[str, Any]] = [
             ("customer_counter_2", "customer", "Customer tries one last nudge to hit their target loan number."),
             ("brick_confessional_2", "brick", "Brick quick confessional deciding if the piece is strong enough collateral to stretch."),
             ("haggle_close", "brick", "Brick delivers his final collateral loan offer across the counter."),
-            ("customer_final", "customer", "Customer agrees to the loan terms (or decides not to risk pawning it)."),
+            _DECISION,
             ("exit_interview", "customer", "Customer in the Vegas parking lot reacts walking out with loan cash or keeping the heirloom."),
         ],
     },
@@ -895,6 +905,15 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
 
             action = str(rs.get("action", "")).strip()
             camera = str(rs.get("camera", "medium shot, subtle handheld broadcast camera")).strip()
+            buyer = None
+            if beat == "customer_final" and speaker == "customer" and deal_closed:
+                staff = [s for s in hydrated_shots if s.speaker in cast and s.set_name == "counter_wide"]
+                if staff:
+                    buyer = next((s.speaker for s in reversed(staff) if s.beat == "haggle_close"), staff[-1].speaker)
+            if buyer:
+                cast_refs = [buyer, "customer"]
+                camera = "Waist-up two-shot across the glass counter, both faces and hands in frame"
+                action = "The customer and buyer shake right hands once over the counter, then let go."
 
             ref_parts = []
             img_num = 2
@@ -934,6 +953,11 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     f"Tight waist-up handheld broadcast television outdoor interview of {ref_parts[0]} "
                     f"in the bright Las Vegas parking lot from image 1{item_clause}, building and palm trees "
                     f"heavily blurred out of focus behind them, talking slightly off-camera."
+                )
+            elif buyer:
+                scene_clause = (
+                    f"Inside the pawn shop from image 1, {ref_parts[0]} on the left and {ref_parts[1]} on the right "
+                    f"clasp right hands across the counter{item_clause}."
                 )
             elif len(ref_parts) >= 2:
                 scene_clause = (

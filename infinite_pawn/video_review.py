@@ -3,7 +3,9 @@
 from .dialogue import MAX_SPOKEN_WORDS, spoken_words
 from .media_checks import FPS
 from .models import EpisodeScript
-from .shot_timing import BUMPER_FRAMES, CARD_FRAMES, MIN_SHOT_FRAMES, frames_for_dialogue_ref2va, planned_frames
+from .shot_timing import (
+    BUMPER_FRAMES, CARD_FRAMES, MIN_SHOT_FRAMES, frames_for_dialogue_ref2va, planned_frames, trivia_break,
+)
 
 
 TARGET_SECONDS = (90, 120)
@@ -59,7 +61,7 @@ def brief(script: EpisodeScript, full: bool) -> dict:
         "format": "full" if full else "short",
         "estimated_seconds": duration(script, full),
         "opening_seconds": round(BUMPER_FRAMES / FPS, 2),
-        "card_seconds": CARD_FRAMES / FPS if script.history_facts else 0,
+        "card_seconds": CARD_FRAMES / FPS if trivia_break(script) is not None else 0,
         "shots": [
             {"index": s.index, "speaker": s.speaker_display, "set": s.set_name,
              "prop": ("folded cash" if script.deal_closed else "returned item") if s.set_name == "parking_lot"
