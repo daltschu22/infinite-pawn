@@ -8,8 +8,6 @@ import shutil
 
 def prepare_replacements(conn, payload, root):
     """Prepare playable segments before adding new titles or touching the old ones."""
-    if not payload["limit"]:
-        return []
     from infinite_pawn.broadcaster import ensure_hls_segments
 
     published = dict(conn.execute("SELECT episode_id, status FROM episodes"))
@@ -26,24 +24,23 @@ def prepare_replacements(conn, payload, root):
                     or video.is_symlink() or video.stat().st_size != ep["_local_mp4_size"]
                     or not ensure_hls_segments(video, folder / "hls")):
                 raise ValueError(f"Replacement is not playable: {key}")
-            new.append(key)
+            # Restoring an acknowledged title to a rebuilt station is not a new release.
+            if not ep["_published"]:
+                new.append(key)
     return new
 
 
 def rotate(conn, payload, new):
-    """Retire at most one acknowledged previous episode per new ID in this transaction."""
-    if not payload["limit"]:
+    """Replace the oldest selected cuts, at most one per new playable release."""
+    known = payload["replaceable"]
+    if not known:
         return {}
-    known = payload["published"]
     current = conn.execute("""
         SELECT episode_id, rendered_at FROM episodes WHERE status='ready'
         ORDER BY coalesce(julianday(rendered_at), julianday(created_at)), episode_id
-    """).fetchall()
-    count = min(len(new), max(0, len(current) - payload["limit"]))
-    victims = [(key, rev) for key, rev in current if key not in new][:count]
-    for key, rev in victims:
-        if known.get(key) != rev:
-            raise ValueError(f"Oldest episode does not match producer catalog: {key}")
+    """)
+    candidates = [key for key, rev in current if key not in new and known.get(key) == rev]
+    for key in candidates[:len(new)]:
         conn.execute("UPDATE episodes SET status='retired' WHERE episode_id=?", (key,))
     # Also replay retirements when a previous acknowledgement was lost.
     return {key: rev for key, rev in conn.execute(

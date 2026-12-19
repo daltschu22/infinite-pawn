@@ -648,16 +648,34 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                 "snare backbeat and a tight band stop. Low register, smoky rehearsal room, no guitar or vocals.",
             ),
             (
-                "bed_workshop_shuffle.wav", 48.0, 811,
-                "Instrumental small-room blues shuffle, 88 BPM. Brushes on snare, a soft kick, "
-                "warm upright bass walking a sparse repeating figure. Relaxed documentary underscore, "
-                "steady pocket, room for conversation, no solos, piano, guitar or vocals.",
+                "bed_neon_detour.wav", 64.0, 107,
+                "Instrumental 83 BPM laid-back Memphis soul. Dry rim clicks and round fingerstyle electric bass, "
+                "quiet swells of warm organ and little muted guitar chords. Leave space for dialogue. No piano or vocals.",
             ),
             (
-                "bed_after_hours.wav", 48.0, 839,
-                "Instrumental late-night Memphis soul groove, 82 BPM. Warm sustained Wurlitzer chords, "
-                "round low electric bass, soft cross-stick snare and closed hi-hat. Mellow and curious. "
-                "Even dynamics under spoken dialogue, no melodic lead, guitar or vocals.",
+                "bed_loose_change.wav", 52.0, 129,
+                "Instrumental 117 BPM western swing shuffle. Upright bass, brushed snare, warm low archtop "
+                "rhythm guitar on the backbeat. Playful and understated. No piano, lead solo or vocals.",
+            ),
+            (
+                "bed_dry_lake.wav", 68.0, 151,
+                "Instrumental 78 BPM desert blues. Deep muted baritone guitar with slow tremolo, a little slide, "
+                "a sparse floor tom and shaker over a lazy bass groove. No keyboards, lead solo or singing.",
+            ),
+            (
+                "bed_under_glass.wav", 58.0, 177,
+                "Instrumental 99 BPM vintage funk. Muted electric bass, dry congas, close hi-hat and an occasional "
+                "short rhythm guitar scratch. Curious and light under dialogue. No keys or vocals.",
+            ),
+            (
+                "bed_double_down.wav", 56.0, 201,
+                "Instrumental 104 BPM swamp rock. Low electric bass and lightly overdriven guitar double a short "
+                "blues figure over a dry live kit. Easy steady groove. No keyboard, vocals or guitar solos.",
+            ),
+            (
+                "bed_last_look.wav", 62.0, 237,
+                "Instrumental appraisal tension at 92 BPM. Low bowed string swells, ticking shaker, dry floor toms, "
+                "short electric bass pulse. Quiet and restrained, no climax, piano or vocals.",
             ),
         ]
         generated: dict[str, str] = {}

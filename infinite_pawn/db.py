@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import combinations
 import json
 from pathlib import Path
 import random
@@ -67,6 +68,11 @@ class Store:
 
                 CREATE TABLE IF NOT EXISTS episode_publication (
                     episode_id TEXT PRIMARY KEY, revision TEXT NOT NULL, published_at TEXT, error TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS episode_retirement_queue (
+                    episode_id TEXT PRIMARY KEY REFERENCES episodes(episode_id) ON DELETE CASCADE,
+                    revision TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS episode_retirements (
@@ -150,26 +156,24 @@ class Store:
             if saved and all(cue in cues for cue in saved) and (len(cues) == 1 or saved[0] != saved[1]):
                 return tuple(dict.fromkeys(saved))
             history = conn.execute("""SELECT first_cue, second_cue FROM episode_beds
-                                      WHERE episode_id != ? ORDER BY rowid DESC""", (episode_id,)).fetchall()
-            # Draw each walk-in bed once per shuffled round. Avoid repeating the last
-            # episode's opening across rounds and its closing bed when there is a choice.
-            starts = [row[0] for row in history if row[0] in cues]
-            used = set(starts[:len(starts) % len(cues)])
-            choices = [cue for cue in cues if cue not in used]
-            if starts and len(choices) > 1 and starts[0] in choices:
-                choices.remove(starts[0])
-            if history and len(choices) > 1 and history[0][1] in choices:
-                choices.remove(history[0][1])
-            first = random.choice(choices)
-            others = [cue for cue in cues if cue != first]
-            second = first
-            if others:
-                endings = Counter(row[1] for row in history)
-                least = min(endings[cue] for cue in others)
-                choices = [cue for cue in others if endings[cue] == least]
-                if history and len(choices) > 1 and history[0][1] in choices:
-                    choices.remove(history[0][1])
-                second = random.choice(choices)
+                                      WHERE episode_id != ? ORDER BY rowid DESC LIMIT ?""",
+                                   (episode_id, len(cues))).fetchall()
+            # Count both halves together, so swapping the two tracks doesn't count as variety.
+            # A short history also lets new music join without catching up on lifetime plays.
+            recent = {cue for row in history[:max(1, (len(cues) - 3) // 2)] for cue in row}
+            plays = Counter(cue for row in history for cue in row)
+            pairs = {frozenset(row) for row in history}
+
+            def score(pair: tuple[str, str]) -> tuple[int, bool, int]:
+                a, b = pair
+                return (int(a in recent) + int(b in recent), frozenset(pair) in pairs, plays[a] + plays[b])
+
+            choices = list(combinations(cues, 2))
+            if choices:
+                random.shuffle(choices)
+                first, second = random.sample(min(choices, key=score), 2)
+            else:
+                first = second = cues[0]
             conn.execute("""INSERT INTO episode_beds VALUES (?, ?, ?) ON CONFLICT(episode_id)
                             DO UPDATE SET first_cue=excluded.first_cue, second_cue=excluded.second_cue""",
                          (episode_id, first, second))
@@ -417,6 +421,21 @@ class Store:
                 ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision, published_at=NULL, error=excluded.error
                 WHERE episode_publication.published_at IS NULL OR episode_publication.revision < excluded.revision""",
                 [(key, value["rendered_at"], message[:500]) for key, value in pending.items() if not value["published_at"]])
+
+    def queue_retirements(self, revisions: dict[str, str]) -> None:
+        """Mark selected published cuts for gradual replacement. They remain on air."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for key, revision in revisions.items():
+                changed = conn.execute("""
+                    INSERT INTO episode_retirement_queue (episode_id, revision)
+                    SELECT e.episode_id, e.rendered_at FROM episodes e JOIN episode_publication p USING (episode_id)
+                    WHERE e.episode_id=? AND e.status='ready' AND e.rendered_at=? AND p.revision=e.rendered_at
+                        AND p.published_at IS NOT NULL
+                    ON CONFLICT(episode_id) DO UPDATE SET revision=excluded.revision
+                """, (key, revision)).rowcount
+                if changed != 1:
+                    raise ValueError(f"Not a current published revision: {key}")
 
     def station_cleanup_due(self) -> bool:
         with self._connect() as conn:

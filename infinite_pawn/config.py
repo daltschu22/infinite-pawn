@@ -137,7 +137,6 @@ class Settings:
     coolify_ssh: str = ""
     coolify_app_uuid: str = ""
     coolify_auto_sync: bool = False
-    active_episodes: int = 0
 
     @property
     def db_path(self) -> Path:
@@ -223,7 +222,6 @@ class Settings:
             coolify_ssh=os.environ.get("PAWN_COOLIFY_SSH", "").strip(),
             coolify_app_uuid=os.environ.get("PAWN_COOLIFY_APP_UUID", "").strip(),
             coolify_auto_sync=_env_bool("PAWN_COOLIFY_AUTO_SYNC", False),
-            active_episodes=_env_int("PAWN_ACTIVE_EPISODES", 0),
         )
 
 

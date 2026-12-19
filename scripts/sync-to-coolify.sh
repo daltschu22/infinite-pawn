@@ -80,29 +80,31 @@ NEEDED_TSV="$(mktemp)"
 trap 'rm -f "$TMP_JSON" "$PULLED_JSON" "$NEEDED_TSV"' EXIT
 
 # 1. Export ready local episodes + local scripted submissions list
-CLEANUP="$CLEANUP" ONLY_ID="$ONLY_ID" python3 - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
+PYTHONPATH="$ROOT_DIR${PYTHONPATH:+:$PYTHONPATH}" CLEANUP="$CLEANUP" ONLY_ID="$ONLY_ID" python3 -B - "$LOCAL_DB" "$DATA_DIR" "$TMP_JSON" "$PRUNE" "$@" <<'__EXPORT__'
 import json, os, re, sqlite3, sys
 from pathlib import Path
 
+from infinite_pawn.db import Store
+
 db_path, data_dir, out_json, prune_flag = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] == "1"
+Store(db_path)  # Apply catalog migrations for direct shell invocations too.
 conn = sqlite3.connect(str(db_path), timeout=30)
 conn.row_factory = sqlite3.Row
 
 ready_eps = []
 target = os.environ["ONLY_ID"]
 cleanup = os.environ["CLEANUP"] == "1"
-limit = int(os.environ.get("PAWN_ACTIVE_EPISODES") or 0)
-if limit < 0:
-    raise ValueError("PAWN_ACTIVE_EPISODES must be nonnegative")
-published, due = {}, {}
-if limit:
-    published = dict(conn.execute("""SELECT e.episode_id, e.rendered_at FROM episodes e
-        JOIN episode_publication p ON p.episode_id=e.episode_id AND p.revision=e.rendered_at
-        WHERE e.status='ready' AND p.published_at IS NOT NULL"""))
-    due = dict(conn.execute("""SELECT r.episode_id, r.revision FROM episode_retirements r
-        JOIN episodes e ON e.episode_id=r.episode_id AND e.rendered_at=r.revision
-        WHERE e.status='retired' AND r.removed_at IS NULL AND r.cleanup_after<=CURRENT_TIMESTAMP"""))
-query = "SELECT * FROM episodes WHERE status = 'ready' AND (? = '' OR episode_id = ?) ORDER BY created_at ASC"
+# Only explicitly selected, still-published versions may leave the lineup.
+replaceable = dict(conn.execute("""SELECT e.episode_id, e.rendered_at FROM episodes e
+    JOIN episode_retirement_queue q ON q.episode_id=e.episode_id AND q.revision=e.rendered_at
+    JOIN episode_publication p ON p.episode_id=e.episode_id AND p.revision=e.rendered_at
+    WHERE e.status='ready' AND p.published_at IS NOT NULL"""))
+due = dict(conn.execute("""SELECT r.episode_id, r.revision FROM episode_retirements r
+    JOIN episodes e ON e.episode_id=r.episode_id AND e.rendered_at=r.revision
+    WHERE e.status='retired' AND r.removed_at IS NULL AND r.cleanup_after<=CURRENT_TIMESTAMP"""))
+query = """SELECT e.*, p.published_at IS NOT NULL AS _published FROM episodes e
+    LEFT JOIN episode_publication p USING (episode_id)
+    WHERE e.status='ready' AND (? = '' OR e.episode_id = ?) ORDER BY e.created_at ASC"""
 for row in (() if cleanup else conn.execute(query, (target, target))):
     ep_id = row["episode_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+", ep_id):
@@ -137,7 +139,7 @@ handled_subs = [] if target or cleanup else [
 
 out_json.write_text(json.dumps({
     "episodes": ready_eps, "handled_submissions": handled_subs, "prune": prune_flag,
-    "withdraw": sys.argv[5:], "limit": limit, "published": published, "due": due,
+    "withdraw": sys.argv[5:], "replaceable": replaceable, "due": due,
     "local_ids": [r[0] for r in conn.execute("SELECT episode_id FROM episodes")] if prune_flag else [],
 }), encoding="utf-8")
 print(f"Found {len(ready_eps)} ready local episode(s).")
@@ -320,12 +322,13 @@ for ep in sent["episodes"]:
                     OR episode_publication.published_at IS NULL""", (ep["episode_id"], ep["rendered_at"]))
 
 for key, revision in res["retired"].items():
-    if sent["published"].get(key) != revision:
+    if sent["replaceable"].get(key) != revision:
         raise ValueError(f"Unexpected retirement acknowledgement for {key}")
     if conn.execute("""UPDATE episodes SET status='retired' WHERE episode_id=?
                      AND status='ready' AND rendered_at=?""", (key, revision)).rowcount:
         conn.execute("""INSERT OR IGNORE INTO episode_retirements(episode_id, revision)
                         VALUES (?, ?)""", (key, revision))
+        conn.execute("DELETE FROM episode_retirement_queue WHERE episode_id=? AND revision=?", (key, revision))
         print(f"Retired {key} from the active lineup")
 
 imported = 0

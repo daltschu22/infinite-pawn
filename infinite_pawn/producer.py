@@ -34,11 +34,11 @@ log = logging.getLogger(__name__)
 def publish_catalog(settings: Settings, store: Store, *, pending_only: bool = False) -> None:
     pending = store.publication_status()
     cleanup_only = pending_only and not any(not row["published_at"] for row in pending.values())
-    if cleanup_only and not (settings.active_episodes and store.station_cleanup_due()):
+    if cleanup_only and not store.station_cleanup_due():
         return
     script = Path(__file__).resolve().parent.parent / "scripts" / "sync-to-coolify.sh"
     env = dict(os.environ, PAWN_DATA_DIR=str(settings.data_dir), PAWN_COOLIFY_SSH=settings.coolify_ssh,
-               PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid, PAWN_ACTIVE_EPISODES=str(settings.active_episodes))
+               PAWN_COOLIFY_APP_UUID=settings.coolify_app_uuid)
     # The automatic publisher isolates file errors and acknowledgements by revision.
     # An explicit full sync still reconciles the whole library (including submissions).
     targets = [key for key, row in pending.items() if not row["published_at"]] if pending_only else [None]
