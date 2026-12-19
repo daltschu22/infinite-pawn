@@ -648,11 +648,6 @@ def _run(args: argparse.Namespace, settings: Settings) -> int:
                 "snare backbeat and a tight band stop. Low register, smoky rehearsal room, no guitar or vocals.",
             ),
             (
-                "bed_neon_detour.wav", 64.0, 107,
-                "Instrumental 83 BPM laid-back Memphis soul. Dry rim clicks and round fingerstyle electric bass, "
-                "quiet swells of warm organ and little muted guitar chords. Leave space for dialogue. No piano or vocals.",
-            ),
-            (
                 "bed_loose_change.wav", 52.0, 129,
                 "Instrumental 117 BPM western swing shuffle. Upright bass, brushed snare, warm low archtop "
                 "rhythm guitar on the backbeat. Playful and understated. No piano, lead solo or vocals.",

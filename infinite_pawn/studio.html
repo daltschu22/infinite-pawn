@@ -393,6 +393,30 @@
       color: var(--muted);
     }
     .err-text { color: var(--red); font-size: 12px; font-family: "JetBrains Mono", monospace; }
+    body.library header { position: static; }
+    #music { max-width: 820px; gap: 14px; }
+    #music h1 { font-size: 24px; margin: 0; letter-spacing: -.03em; }
+    #music-player {
+      position: sticky; top: 0; z-index: 1; display: grid; gap: 10px;
+      box-shadow: 0 8px 18px #0003; border-top: 2px solid var(--accent);
+    }
+    #music-player audio { width: 100%; height: 40px; color-scheme: dark; }
+    #music-player .section-head { margin: 0; }
+    .tracks { padding: 0; overflow: hidden; }
+    .track {
+      width: 100%; background: none; color: var(--text); border: none;
+      padding: 12px 16px; display: grid; grid-template-columns: 32px 1fr auto;
+      gap: 12px; align-items: center; text-align: left; cursor: pointer; font: inherit;
+    }
+    .track + .track { border-top: 1px solid var(--border); }
+    .track:hover { background: var(--surface-2); }
+    .track:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+    .track[aria-current] { background: #2b2416; color: var(--accent); }
+    .track-icon { text-align: center; font-size: 14px; }
+    .track strong, .track small { display: block; }
+    .track strong { font-size: 15px; }
+    .track small, .track time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    #archive summary { cursor: pointer; color: var(--muted); padding: 5px 0 12px; }
   </style>
 </head>
 <body>
@@ -402,16 +426,37 @@
         <span>Infinite Pawn Studio</span>
         <span class="tag">Local Only</span>
       </div>
-      <div class="header-right">
+      <div class="header-right" id="dashboard-links">
+        <a class="ext-link" href="/music">Background music</a>
         <span id="producer-pill" class="pill"><span class="dot"></span><span>Checking producer…</span></span>
         <span id="spark-pill" class="pill"><span class="dot"></span><span>Spark: …</span></span>
         <a id="channel-link" hidden class="ext-link" href="https://besticandois.com/" target="_blank" rel="noopener">Open besticandois.com ↗</a>
         <span id="updated-at" class="mono"></span>
       </div>
+      <a class="ext-link" id="back-to-studio" href="/" hidden>← Studio</a>
     </div>
   </header>
 
-  <main>
+  <main id="music" hidden>
+    <h1>Background music</h1>
+    <div id="music-player" class="card" hidden>
+      <div class="section-head">
+        <strong id="track-name" aria-live="polite"></strong>
+        <div>
+          <button class="btn" id="music-prev" type="button">Previous</button>
+          <button class="btn" id="music-next" type="button">Next</button>
+        </div>
+      </div>
+      <audio id="track-player" controls preload="none" aria-label="Background track"></audio>
+    </div>
+    <div id="music-status" class="kpi-sub" role="status">Loading tracks…</div>
+    <div class="tracks card" id="active-tracks" hidden></div>
+    <details id="archive" hidden>
+      <summary id="archive-label">Retired tracks</summary>
+      <div class="tracks card" id="retired-tracks"></div>
+    </details>
+  </main>
+  <main id="dashboard">
     <section class="grid-4">
       <div class="card">
         <div class="card-label"><span>Production queue</span></div>
@@ -857,6 +902,11 @@
       if (showVideo && d.has_video) {
         html += `<video class="preview-player" controls autoplay playsinline preload="metadata" src="/api/studio/episodes/${encodeURIComponent(epId)}/video"></video>`;
       }
+      if (d.music?.length) {
+        html += '<p class="kpi-sub">Music · ' + d.music.map((cue, i) =>
+          `<a class="ext-link" href="/music?track=${encodeURIComponent(cue)}">${i ? "Second" : "First"} half · ${esc(trackName(cue))}</a>`
+        ).join(" &nbsp; / &nbsp; ") + "</p>";
+      }
       if (d.error) {
         html += `<div class="err-text" style="margin-bottom:12px;">Error: ${esc(d.error)}</div>`;
       }
@@ -949,13 +999,97 @@
       }
     });
 
-    refreshOverview();
-    refreshEpisodes();
-    refreshTraffic();
-    setInterval(refreshTraffic, 60000);
-    setInterval(refreshOverview, 5000);
-    setInterval(tickRenderClock, 1000);
-    setInterval(refreshEpisodes, 15000);
+    function trackName(cue) {
+      return cue.replace(/^bed_/, "").replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
+    }
+
+    async function openMusic() {
+      const byId = id => document.getElementById(id);
+      document.title = "Background music · Infinite Pawn Studio";
+      document.body.classList.add("library");
+      byId("dashboard").hidden = byId("dashboard-links").hidden = true;
+      byId("music").hidden = byId("back-to-studio").hidden = false;
+      const player = byId("track-player");
+      const status = byId("music-status");
+      const response = await fetch("/api/studio/music", {cache: "no-store"});
+      if (!response.ok) throw new Error("Music unavailable");
+      const tracks = await response.json();
+      const active = tracks.filter(t => !t.retired).length;
+      const requested = new URLSearchParams(location.search).get("track");
+      const initial = tracks.findIndex(t => t.cue === requested);
+      const summary = `${active} in rotation · Most recent episode shown for each track`;
+      status.textContent = requested && initial < 0 ? "That recording is unavailable." : summary;
+      if (!tracks.length) {
+        status.textContent = "No background recordings found.";
+        return;
+      }
+      byId("music-player").hidden = false;
+      byId("active-tracks").hidden = !active;
+      byId("archive").hidden = active === tracks.length;
+      byId("archive-label").textContent = `Retired tracks (${tracks.length - active})`;
+      let current = -1;
+      const rows = tracks.map((track, index) => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "track";
+        const duration = track.seconds == null ? "" :
+          `${Math.floor(track.seconds / 60)}:${String(track.seconds % 60).padStart(2, "0")}`;
+        row.innerHTML = `<span aria-hidden="true" class="track-icon">▶</span>
+          <span><strong>${esc(trackName(track.cue))}</strong><small>${esc(track.recent || "No current episode")}</small></span>
+          <time>${duration}</time>`;
+        row.onclick = () => {
+          if (current === index && !player.paused) player.pause();
+          else select(index, true);
+        };
+        byId(track.retired ? "retired-tracks" : "active-tracks").append(row);
+        return row;
+      });
+      function showPlayback() {
+        rows.forEach((row, idx) => {
+          const playing = idx === current && !player.paused;
+          row.firstElementChild.textContent = playing ? "Ⅱ" : "▶";
+          row.setAttribute("aria-label", (playing ? "Pause " : "Play ") + trackName(tracks[idx].cue));
+        });
+      }
+      function select(index, play) {
+        const track = tracks[index];
+        if (index !== current) {
+          rows[current]?.removeAttribute("aria-current");
+          current = index;
+          rows[current].setAttribute("aria-current", "true");
+          byId("track-name").textContent = trackName(track.cue) + (track.retired ? " · Retired" : "");
+          if (track.retired) byId("archive").open = true;
+          byId("music-prev").disabled = index === 0 || index === active;
+          byId("music-next").disabled = index === active - 1 || index === tracks.length - 1;
+          player.src = "/api/studio/music/" + encodeURIComponent(track.cue);
+          if (play) history.replaceState(null, "", "/music?track=" + encodeURIComponent(track.cue));
+        }
+        showPlayback();
+        if (play) {
+          status.textContent = summary;
+          player.play().catch(err => {
+            if (err.name !== "AbortError") status.textContent = "Playback failed. Try the audio controls or another track.";
+          });
+        }
+      }
+      player.onpause = player.onplay = showPlayback;
+      byId("music-prev").onclick = () => select(current - 1, true);
+      byId("music-next").onclick = () => select(current + 1, true);
+      player.onended = () => { if (current + 1 < active) select(current + 1, true); };
+      select(Math.max(0, initial), false);
+    }
+
+    if (location.pathname === "/music") {
+      openMusic().catch(() => { document.getElementById("music-status").textContent = "Could not load music. Reload to try again."; });
+    } else {
+      refreshOverview();
+      refreshEpisodes();
+      refreshTraffic();
+      setInterval(refreshTraffic, 60000);
+      setInterval(refreshOverview, 5000);
+      setInterval(tickRenderClock, 1000);
+      setInterval(refreshEpisodes, 15000);
+    }
   </script>
 </body>
 </html>

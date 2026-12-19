@@ -239,6 +239,8 @@ infinite-pawn produce --buffer 10
 
 ### Public station and local Studio
 
+Open **Background music** in Studio at `/music` to listen to the full recordings and see the most recent episode that used each track. Episode details link directly to the first and second tracks. Only the active list plays through automatically. Files in `audio_fx/retired/` remain available for manual listening outside the rotation.
+
 Coolify runs the `infinite-pawn` service from `docker-compose.yaml`. Create the external data volume named by `PAWN_DATA_VOLUME` before starting it. The service listens on container port 8095 and publishes to host loopback port 8794. The Cloudflare Tunnel sends the public hostname to that loopback origin. The player tunes into `/live/stream.m3u8` and the backend clock runs continuously.
 
 `/api/health` checks the catalog. `/api/health/broadcast` checks that a scheduled segment is readable and the stream is advancing. The container health check uses the broadcast endpoint. On a fresh installation, it reports unhealthy until the first episode starts airing. The player reads `/api/live` for the current episode. Viewer writes and legacy endpoints default to disabled.

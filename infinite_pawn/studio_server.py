@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import UUID
+import wave
 
 from pydantic import BaseModel, Field
 
@@ -257,6 +258,18 @@ def _episode_clock(ep_dir: Path, shot_total: int, timings: list[dict[str, Any]],
     return {"clips_done": len(saved), "started_at": started, "estimated_finish_at": finish}
 
 
+def _music_files(directory: Path) -> dict[str, Path]:
+    """Expose just the background recordings. Active files take priority over retired copies."""
+    tracks = {}
+    for folder in (directory, directory / "retired"):
+        if folder != directory and folder.is_symlink():
+            continue
+        for path in sorted(folder.glob("bed_*.wav")):
+            if not path.is_symlink() and path.is_file():
+                tracks.setdefault(path.stem, path)
+    return tracks
+
+
 class BatchRequest(BaseModel):
     request_id: UUID
     count: int = Field(strict=True, ge=1, le=500)
@@ -384,6 +397,7 @@ def create_studio_app(
         }
         return data
 
+    @app.get("/music", response_class=HTMLResponse)
     @app.get("/", response_class=HTMLResponse)
     def studio_index() -> HTMLResponse:
         html_path = Path(__file__).with_name("studio.html")
@@ -393,6 +407,30 @@ def create_studio_app(
             html_path.read_text(encoding="utf-8"),
             headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
         )
+
+    @app.get("/api/studio/music")
+    def api_studio_music() -> list[dict[str, Any]]:
+        recent = {}
+        for row in store.background_credits():
+            for half, key in (("First half", "first_cue"), ("Second half", "second_cue")):
+                recent.setdefault(row[key], f"{row['title']} · {half}")
+        tracks = []
+        for cue, path in _music_files(cfg.audio_fx_dir).items():
+            try:
+                with wave.open(str(path), "rb") as wav:
+                    seconds = round(wav.getnframes() / wav.getframerate())
+            except (OSError, EOFError, wave.Error, ZeroDivisionError):
+                seconds = None  # A browser can still play some unsupported WAV encodings.
+            tracks.append({"cue": cue, "seconds": seconds, "recent": recent.get(cue),
+                           "retired": path.parent != cfg.audio_fx_dir})
+        return tracks
+
+    @app.get("/api/studio/music/{cue}")
+    def studio_music_audio(cue: str) -> FileResponse:
+        path = _music_files(cfg.audio_fx_dir).get(cue)
+        if path is None:
+            raise HTTPException(status_code=404, detail="Background track not found")
+        return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
@@ -611,8 +649,10 @@ def create_studio_app(
             clips.append({"name": clip.stem, "saved_at": datetime.fromtimestamp(saved, timezone.utc).isoformat()})
         kfs = sorted(p.name for p in (ep_dir / "keyframes").glob("shot_*.png")) if (ep_dir / "keyframes").is_dir() else []
         mp4 = Path(ep.video_path) if ep.video_path else (ep_dir / "episode.mp4")
+        music = store.background_credits(episode_id)
         return {
             "episode_id": ep.episode_id,
+            "music": [music[0]["first_cue"], music[0]["second_cue"]] if music else [],
             "status": ep.status,
             "duration_sec": ep.duration_sec,
             "error": ep.error,

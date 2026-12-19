@@ -179,6 +179,16 @@ class Store:
                          (episode_id, first, second))
             return (first, second) if first != second else (first,)
 
+    def background_credits(self, episode_id: str | None = None) -> list[sqlite3.Row]:
+        """Look up recorded music choices without reserving new ones."""
+        with self._connect() as conn:
+            return conn.execute("""
+                SELECT e.title, b.first_cue, b.second_cue
+                FROM episode_beds b JOIN episodes e USING (episode_id)
+                WHERE e.status = 'ready' AND (? IS NULL OR e.episode_id = ?)
+                ORDER BY e.rendered_at DESC
+            """, (episode_id, episode_id)).fetchall()
+
     def guest_voices(self, episode_id: str, pools: dict[str, list[str]]) -> dict[str, str]:
         """Keep each episode's cast on retries and rotate through the least recently heard voices."""
         with self._connect() as conn:
