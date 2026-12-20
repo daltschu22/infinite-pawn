@@ -224,9 +224,15 @@ def spoken_dialogue(line: str) -> str:
     """Give the voice model a reading of the locked line without changing the script."""
     def price(match: re.Match) -> str:
         value = int(match[1].replace(",", ""))
-        # Shorter readings leave room for every syllable on time-limited takes.
-        if 1000 < value < 10000 and value % 100 == 0 and value % 1000:
-            return _cardinal(value // 100) + " hundred dollars"
+        # Keep four-digit bids short without losing the last two digits.
+        if 1000 < value < 10000 and value % 1000:
+            hundreds, remainder = divmod(value, 100)
+            if hundreds % 10:
+                base = _cardinal(hundreds) + " hundred"
+            else:
+                base = "a thousand" if hundreds == 10 else _cardinal(hundreds * 100)
+            tail = " and " + _cardinal(remainder) if remainder else ""
+            return base + tail + " dollars"
         return _cardinal(value) + (" dollar" if value == 1 else " dollars")
 
     # The writer uses whole-dollar bids. Leave decimals and abbreviated amounts intact.
