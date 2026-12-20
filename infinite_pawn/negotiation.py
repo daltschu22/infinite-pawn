@@ -229,7 +229,6 @@ def spoken_dialogue(line: str) -> str:
             return _cardinal(value // 100) + " hundred dollars"
         return _cardinal(value) + (" dollar" if value == 1 else " dollars")
 
-    line = re.sub(r"(?<!\w)['’]em\b", "them", line, flags=re.I)
     # The writer uses whole-dollar bids. Leave decimals and abbreviated amounts intact.
     return re.sub(r"\$(\d+(?:,\d{3})*)\b(?![.,]\d|\s+(?:dollars?|million|billion|thousand)\b)", price, line, flags=re.I)
 

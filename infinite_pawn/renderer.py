@@ -25,6 +25,7 @@ from .db import Store
 from .media_checks import check_media, file_hash
 from .media_library import write_metadata
 from .models import EpisodeScript, ShotSpec
+from .negotiation import spoken_dialogue
 from .shot_timing import frames_for_dialogue_ref2va, uses_ref2va
 from .spark_mode import SparkModeClient
 
@@ -162,7 +163,8 @@ def build_video_prompt(
         if shot.set_name == "counter_wide" else ""
     )
 
-    dialogue_clean = shot.dialogue.replace('"', "'").strip()
+    # Spell out the price for speech only. Keep the script and on-screen amounts intact.
+    dialogue_clean = spoken_dialogue(shot.dialogue).replace('"', "'").strip()
     trigger_prefix = f"{lora_trigger}, " if lora_trigger else ""
 
     if shot.set_name == "counter_wide":
@@ -353,7 +355,8 @@ class EpisodeRenderer:
                 guest = guest_refs.get(shot.speaker)
                 suffix = f"_{guest[0].stem}" if guest else ""
                 wav_out = voices_out_dir / f"shot_{shot.index:02d}_{shot.speaker}{suffix}.wav"
-                voice_keys[shot.index] = _fingerprint(shot.dialogue, voice_refs.get(shot.speaker), self.settings.voice_engine)
+                speech = spoken_dialogue(shot.dialogue)
+                voice_keys[shot.index] = _fingerprint(speech, voice_refs.get(shot.speaker), self.settings.voice_engine)
                 if skip_existing and _matches(wav_out, voice_keys[shot.index]) and wav_out.stat().st_size > 8_000:
                     shot_voice_wavs[shot.index] = wav_out
                     existing_dur = probe_duration(wav_out)
@@ -363,7 +366,7 @@ class EpisodeRenderer:
                 ref_wav, ref_text = voice_refs.get(shot.speaker, (None, ""))
                 drama_takes.append(
                     {
-                        "text": shot.dialogue,
+                        "text": speech,
                         "output_path": wav_out,
                         "seed": _stable_seed(f"{script.episode_id}:voice:{shot.index}"),
                         "speaker_key": shot.speaker,
