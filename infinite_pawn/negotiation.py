@@ -338,7 +338,7 @@ class DialogueRejected(ValueError):
 
 
 def review_transcript(script: EpisodeScript, lines: list[Line]) -> str:
-    """Verify the actual spoken bids against the frozen plan before hiding them from the language judge."""
+    """Verify the bids and show the reviewer both the amounts and their roles."""
     roles = {"name original ask": "asking price", "give retail appraisal": "resale estimate",
              "give final shop offer": "final shop offer"}
     transcript = []
@@ -350,7 +350,7 @@ def review_transcript(script: EpisodeScript, lines: list[Line]) -> str:
             raise ValueError(f"Shot {line.index} no longer contains its assigned price")
         dialogue = shot.dialogue
         if expected:
-            dialogue = dialogue.replace(expected[0], f"[{roles.get(line.purpose, line.purpose)}]")
+            dialogue = dialogue.replace(expected[0], f"[{roles.get(line.purpose, line.purpose)} {expected[0]}]")
         location = " (outside)" if shot.beat == "exit_interview" else ""
         transcript.append(f"{shot.index}. {shot.speaker}{location}: {dialogue}")
     return "\n".join(transcript)
@@ -380,11 +380,10 @@ and arithmetic before deciding. If the exchange makes sense, accept it."""
 
 
 PLANNED_REVIEW = """
-The brackets in this review copy stand for spoken amounts already checked by the producer.
-Shop bids rise. Seller counteroffers come down. A customer can reject an earlier bid and
-accept the improved final offer. Only the last shop offer determines the outcome.
-Check the meaning of the words around the labels. Flag a speaker buying instead of selling,
-an extra spoken bid, a specialist appearing before a call, or a decision that contradicts the deal.
+Brackets label the verified spoken prices. A seller can change their mind after an appraisal,
+even if the final offer is far below the ask. Compare any amount the seller says they received
+with the accepted final offer. Flag a role reversal, an extra spoken bid, or a decision that
+contradicts the deal. Shop staff can join the conversation and assess the item.
 For loans the shop holds the item. Taking the item home to think counts as declining today's offer.
 The listener should hear the decision at the counter before the outside interview.
 If the exchange makes sense, accept it."""

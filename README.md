@@ -155,6 +155,8 @@ The default `PAWN_WRITER_PROVIDER=local` uses the configured local endpoint. To 
 
 With OpenAI, Studio starts rendering as soon as the first reviewed script is saved. A single OpenAI writer continues drafting the rest of the batch in order while Spark renders. The publisher independently picks up finished episodes. Restarting Studio resumes the batch from its saved scripts and clips. Local writers finish writing before handing Spark over to the renderer.
 
+If the local writer rejects nine drafts in a row, Studio renders any saved scripts and automatically retries the unwritten episodes. The first retry waits one minute. Each pass without a saved script doubles the wait up to 30 minutes. Other batches can run during that wait. Previously failed batches stay closed until you select **Retry unfinished work**.
+
 Dataset preparation still uses the configured local endpoint. Approved OpenAI scripts record `writer_model` and `writer_effort`. If generation fails, the worker reports the failure and leaves the slot pending for retry. Previously approved scripts keep their original content.
 
 For one paid OpenAI preview, run the command below. It reads recent scripts for duplicate checks and leaves the queue and GPU alone.

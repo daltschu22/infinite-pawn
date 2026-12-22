@@ -18,6 +18,7 @@ from typing import Any
 from .media_library import ArchivePending
 from .db import episode_status_counts
 from .producer import EndlessProducer, archive_full
+from .writer import DraftRejected
 
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,10 @@ class StudioQueue:
                 CREATE TABLE IF NOT EXISTS studio_render_failures (
                     episode_id TEXT PRIMARY KEY REFERENCES studio_batch_episodes(episode_id),
                     attempts INTEGER NOT NULL, retry_after REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS studio_write_retries (
+                    batch_id TEXT PRIMARY KEY REFERENCES studio_batches(id) ON DELETE CASCADE,
+                    written INTEGER NOT NULL, delay INTEGER NOT NULL, retry_after REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS studio_batch_members ON studio_batch_episodes(batch_id);
             """)
@@ -163,9 +168,10 @@ class StudioQueue:
     def pending(self) -> sqlite3.Row | None:
         with self.connect() as conn:
             return conn.execute("""
-                SELECT * FROM studio_batches WHERE status IN ('running', 'queued')
-                ORDER BY (status = 'running') DESC, rowid LIMIT 1
-            """).fetchone()
+                SELECT b.* FROM studio_batches b LEFT JOIN studio_write_retries w ON w.batch_id = b.id
+                WHERE b.status = 'running' OR (b.status = 'queued' AND coalesce(w.retry_after, 0) <= ?)
+                ORDER BY (b.status = 'running') DESC, b.rowid LIMIT 1
+            """, (time.time(),)).fetchone()
 
     def set_status(self, batch_id: str, status: str, error: str = "") -> None:
         with self.connect() as conn:
@@ -186,8 +192,10 @@ class StudioQueue:
         if job is None:
             return
         batch_id = job["id"]
-        self.set_status(batch_id, "running", job["error"])
-        if (producer.settings.writer_provider == "openai" and not job["error"]
+        # Only a previously running job can be draining saved scripts after a writer error.
+        error = job["error"] if job["status"] == "running" else ""
+        self.set_status(batch_id, "running", error)
+        if (producer.settings.writer_provider == "openai" and not error
                 and len(self.episodes(batch_id)) < job["requested"]):
             # Keep one writer for cadence and duplicate checks. The renderer only sees
             # complete scripts committed with their batch membership in one transaction.
@@ -198,14 +206,14 @@ class StudioQueue:
                 writing.result()
         else:
             # The local writer must release Spark before video work can start.
-            error = self._write_remaining(producer, job)
+            error = error or self._write_remaining(producer, job)
             self._render_available(producer, job, write_error=error)
 
     def _write_remaining(self, producer: EndlessProducer, job: sqlite3.Row) -> str:
         batch_id = job["id"]
         # A failed premise must not abandon the remaining slots. Keep the LLM
         # warm for the entire writing phase, even when a slot needs a fresh pitch.
-        write_error = job["error"]
+        write_error = ""
         misses = 0
         with producer.writing_session():
             while not write_error:
@@ -218,6 +226,13 @@ class StudioQueue:
                     break
                 except Exception as exc:
                     misses = 1 if len(self.episodes(batch_id)) > before else misses + 1
+                    if isinstance(exc, DraftRejected) and producer.settings.writer_provider == "local":
+                        log.warning("Batch %s rejected draft group %d: %s", batch_id, misses, exc)
+                        if misses >= 3:
+                            # Yield Spark to scripts already saved. The timer will pick up
+                            # the unwritten balance after rendering, even across a restart.
+                            break
+                        continue
                     log.exception("Script attempt %d failed in batch %s", misses, batch_id)
                     if misses >= 3:
                         write_error = f"Writing paused after repeated failures: {exc}"[:500]
@@ -306,6 +321,23 @@ class StudioQueue:
                 FROM studio_batch_episodes m JOIN episodes e USING (episode_id)
                 LEFT JOIN studio_render_failures f USING (episode_id) WHERE m.batch_id = ?
             """, (MAX_RENDER_ATTEMPTS, batch_id)).fetchone()
+            if (producer.settings.writer_provider == "local" and unfinished["total"] < job["requested"]
+                    and not write_error and not unfinished["retryable"]):
+                # Cool down only this batch. Reset the delay as soon as a new script sticks.
+                previous = conn.execute("SELECT written, delay FROM studio_write_retries WHERE batch_id = ?",
+                                        (batch_id,)).fetchone()
+                delay = 60
+                if previous and previous["written"] == unfinished["total"]:
+                    delay = min(previous["delay"] * 2, 1800)
+                conn.execute("INSERT OR REPLACE INTO studio_write_retries VALUES (?, ?, ?, ?)",
+                             (batch_id, unfinished["total"], delay, time.time() + delay))
+                message = "Drafts rejected. Studio will automatically retry the remaining scripts."
+                conn.execute("UPDATE studio_batches SET status = 'queued', error = ? WHERE id = ?",
+                             (message, batch_id))
+                log.info("Studio batch %s: retrying unfinished scripts after %ds", batch_id, delay)
+                return
+            if unfinished["total"] == job["requested"] or write_error:
+                conn.execute("DELETE FROM studio_write_retries WHERE batch_id = ?", (batch_id,))
             if unfinished["ready"] == job["requested"]:
                 conn.execute("UPDATE studio_batches SET status = 'complete', error = '' WHERE id = ?", (batch_id,))
             elif not unfinished["retryable"]:

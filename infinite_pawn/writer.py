@@ -30,6 +30,10 @@ class WriterAPIError(RuntimeError):
     """An API failure that cannot be corrected by generating a different story."""
 
 
+class DraftRejected(ValueError):
+    """The local writer answered, but none of its drafts passed review."""
+
+
 def _openai_draft_format(item: str) -> dict:
     """Keep the approved premise intact. OpenAI strict schemas require every field."""
     def obj(fields: dict) -> dict:
@@ -710,7 +714,9 @@ for intermediate bids only. Keep actions and camera directions brief and filmabl
         if self.ref2va:
             if archetype in EPISODE_ARCHETYPES_FULL:
                 low, high = video_review.TARGET_SECONDS
-                pacing = video_review.FULL if self.openai else f"Aim for about {low}–{high} seconds overall."
+                pacing = video_review.FULL if self.openai else (
+                    f"Aim for about {low}–{high} seconds in up to {video_review.MAX_FULL_SHOTS} shots."
+                )
             if self.openai:
                 pacing += "\n" + video_review.STAGING
         prices = ("Use JSON integers for price fields. Leave the amounts in the fields for the dialogue editor."
@@ -1482,7 +1488,7 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                 raw = self._request_json(req_payload, headers, timeout=180)
                 shot_limit = video_review.MAX_FULL_SHOTS if self.ref2va and full else len(archetype["beats"]) + 4
                 if len(raw.get("shots") or []) > shot_limit:
-                    raise ValueError("Keep the scene close to the supplied outline. Do not repeat beats.")
+                    raise ValueError(f"Use at most {shot_limit} shots. Combine repeated beats.")
                 if len(raw.get("shots") or []) < 4:
                     raise ValueError(f"Expected >=4 shots, got {len(raw.get('shots') or [])}")
                 item = str(raw.get("item_name") or "").strip()
@@ -1616,6 +1622,9 @@ Return ONE JSON object with this structure. Use the beat keys below for the shot
                     new_pitch = True
                 log.warning("Script attempt %d/3 failed: %s", attempt + 1, exc)
         if (self.openai or comedic or not allow_fallback or self.settings.writer_lora) and last_exc is not None:
+            if (not self.openai and isinstance(last_exc, (ValueError, OverflowError))
+                    and not isinstance(last_exc, requests.RequestException)):
+                raise DraftRejected(str(last_exc)) from last_exc
             raise last_exc
         return self.fallback_episode(
             requested_item=requested_item,
